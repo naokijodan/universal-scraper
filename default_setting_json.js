@@ -85,6 +85,7 @@ function defaultAlertKeywords() {
   const data = `
 なると
 カシオ
+ケースティファイ
 ゴジラ
 ナイキ
 ナルト
@@ -101,6 +102,7 @@ BIGFOOT
 casio
 Casio
 CASIO
+casetify
 degital devil saga
 Degital Devil saga
 DIGITAL DEVIL SAGA
@@ -138,6 +140,7 @@ function defaultExcludeKeywords() {
   const data = `
 なると
 カシオ
+ケースティファイ
 ゴジラ
 ナイキ
 ナルト
@@ -154,6 +157,7 @@ BIGFOOT
 casio
 Casio
 CASIO
+casetify
 degital devil saga
 Degital Devil saga
 DIGITAL DEVIL SAGA
