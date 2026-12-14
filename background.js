@@ -445,8 +445,8 @@ async function handleAiTranslate(payload) {
     requestBody.text = { format: { type: 'json_object' } };
   }
 
-  // GPT-5 系では reasoning_effort が長すぎると無応答になるため low 固定
-  if (/^gpt-5/i.test(payload.model)) {
+  // GPT-5 / GPT-6 系では reasoning_effort が長すぎると無応答になるため low 固定
+  if (/^gpt-[56]/i.test(payload.model)) {
     requestBody.reasoning = { effort: 'low' };
   }
 
@@ -579,7 +579,7 @@ ${String(payload.userInstruction).trim()}
   } else {
     requestBody.text = { format: { type: 'json_object' } };
   }
-  if (/^gpt-5/i.test(payload.model)) {
+  if (/^gpt-[56]/i.test(payload.model)) {
     requestBody.reasoning = { effort: 'low' };
   }
 
@@ -779,3 +779,25 @@ async function checkAndIncrementRateLimit() {
     return { ok: true };
   }
 }
+
+// ---- v1.6.26: 既定モデル移行（gpt-5.4-mini → gpt-6-luna を1回だけ） ----
+// 設定は chrome.storage.sync にキーごとに保存されている。aiModel と移行済みフラグだけを読み書きする。
+async function migrateAiModelToLuna(storageArea) {
+  const cur = await storageArea.get(['aiModel', 'aiModelMigratedToLuna']);
+  if (cur.aiModelMigratedToLuna) return false;
+  const toSet = { aiModelMigratedToLuna: true };
+  if (cur.aiModel === 'gpt-5.4-mini') toSet.aiModel = 'gpt-6-luna';
+  await storageArea.set(toSet);
+  return toSet.aiModel === 'gpt-6-luna';
+}
+
+chrome.runtime.onInstalled.addListener((details) => {
+  if (details && details.reason === 'update') {
+    migrateAiModelToLuna(chrome.storage.sync).catch((e) =>
+      console.error('[migrate] aiModel failed:', e?.message || e));
+  } else if (details && details.reason === 'install') {
+    // 新規インストールは既定が gpt-6-luna。後の更新で自分で選んだ gpt-5.4-mini を移行しないよう、印だけ付ける
+    chrome.storage.sync.set({ aiModelMigratedToLuna: true }).catch((e) =>
+      console.error('[migrate] flag failed:', e?.message || e));
+  }
+});

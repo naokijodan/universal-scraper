@@ -88,7 +88,7 @@
 {
   // AI 機能の基本設定
   aiTranslationEnabled: false,        // AI 翻訳を使うか（デフォルト OFF）
-  aiModel: "gpt-5.4-mini",            // 使用モデル
+  aiModel: "gpt-6-luna",                // 使用モデル
   aiCustomModel: "",                  // カスタムモデル名（aiModel === "custom" のとき使用）
   aiWebSearchEnabled: true,           // Web 検索ツール
   aiPlatforms: {                      // プラットフォームごとに ON/OFF

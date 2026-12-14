@@ -101,7 +101,7 @@ const defaultSettings = {
   alertShipFromOkinawa: true,
   // AI 翻訳設定（chrome.storage.sync に保存）。API キーは別管理で chrome.storage.local
   aiTranslationEnabled: false,
-  aiModel: 'gpt-5.4-mini',
+  aiModel: 'gpt-6-luna',
   aiCustomModel: '',
   aiWebSearchEnabled: true,
   aiDailyLimit: 1000,
@@ -287,7 +287,7 @@ async function loadSettings() {
 
     const modelSel = document.getElementById('aiModel');
     const customInput = document.getElementById('aiCustomModel');
-    const knownModels = ['gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini', 'custom'];
+    const knownModels = ['gpt-6-luna', 'gpt-6.2-sol', 'gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini', 'custom'];
     if (knownModels.includes(syncSettings.aiModel)) {
       modelSel.value = syncSettings.aiModel;
     } else {
@@ -812,7 +812,7 @@ async function saveSettings() {
       aiModel: (() => {
         const sel = document.getElementById('aiModel').value;
         if (sel === 'custom') {
-          return (document.getElementById('aiCustomModel').value || '').trim() || 'gpt-5.4-mini';
+          return (document.getElementById('aiCustomModel').value || '').trim() || 'gpt-6-luna';
         }
         return sel;
       })(),

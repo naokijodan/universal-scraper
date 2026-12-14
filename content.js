@@ -375,7 +375,7 @@ function isNoiseText(text) {
     hardoffShipping: 0,
     // AI 翻訳設定
     aiTranslationEnabled: false,
-    aiModel: 'gpt-5.4-mini',
+    aiModel: 'gpt-6-luna',
     aiCustomModel: '',
     aiWebSearchEnabled: true,
     aiImageCount: 1,
@@ -8740,8 +8740,8 @@ function isNoiseText(text) {
 
     // モデル決定
     const model = (settings.aiModel === 'custom')
-      ? (settings.aiCustomModel || 'gpt-5.4-mini')
-      : (settings.aiModel || 'gpt-5.4-mini');
+      ? (settings.aiCustomModel || 'gpt-6-luna')
+      : (settings.aiModel || 'gpt-6-luna');
 
     // 画像 URL（設定された枚数まで）
     const allImageUrls = (() => {
@@ -8793,8 +8793,8 @@ function isNoiseText(text) {
     }
 
     const model = (settings.aiModel === 'custom')
-      ? (settings.aiCustomModel || 'gpt-5.4-mini')
-      : (settings.aiModel || 'gpt-5.4-mini');
+      ? (settings.aiCustomModel || 'gpt-6-luna')
+      : (settings.aiModel || 'gpt-6-luna');
 
     // 商品コンテキスト（参考情報として渡す。元データ）
     const productContext = {
