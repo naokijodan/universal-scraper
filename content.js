@@ -504,12 +504,23 @@ function isNoiseText(text) {
     _mercariRefillImages(data);
   }
 
+  // 巡回君に返す・送信可否に使う「不足項目」。評価件数が 0（数値の0・文字の'0'）の物は「取れた値」として扱う
+  // （新規出品者は「評価件数が少ない」の警告で判定される）。_getMissingFields 自体は普段の動作のため変えない
+  function _junkaiMissing(data) {
+    const rc = data.reviewCount;
+    const zeroReview = rc === 0 || (typeof rc === 'string' && rc.trim() === '0');
+    return _getMissingFields(data, true).filter(f => !(zeroReview && f === '評価件数'));
+  }
+
+  let _junkaiSending = false; // 送信処理中の印（並行呼び出しによる二重送信を防ぐ）
+
   async function _junkaiInspect(conditions) {
     if (!_junkaiReady || !extractedData || extractedData.error) return { ready: false };
     const data = extractedData;
     // メルカリ系: 手元のデータが現在のページの商品か確認（通知は出さない）
     if (!_mercariDataMatchesPage(data)) return { ready: false };
     if (_isMercariSite) await _junkaiRefill(data);
+    if (!_mercariDataMatchesPage(data)) return { ready: false }; // 補完の await の間にページが変わっていないか再確認
     // 条件はコピーに重ねる。settings 本体・storage は書き換えない
     const cfg = Object.assign({}, settings, (conditions && typeof conditions === 'object' && !Array.isArray(conditions)) ? conditions : {});
     // キーワードは DOM を書き換えない方法（タイトル・説明文のテキストに対する判定）
@@ -530,7 +541,7 @@ function isNoiseText(text) {
     return {
       ready: true,
       data: out,
-      missing: _getMissingFields(data, true),
+      missing: _junkaiMissing(data),
       alerts: alerts,
       keywords: { exclude: foundExclude, attention: foundAttention }
     };
@@ -539,13 +550,18 @@ function isNoiseText(text) {
   // 確認ダイアログ・送料ポップアップを出さない「静かな送信」。
   // 人に聞く場面（不足項目あり・送料が決められない等）では送らず {sent:false, reason} を返す。
   async function _junkaiSend(sheetId) {
+    if (_junkaiSending) return { sent: false, reason: '送信処理中' };
+    _junkaiSending = true;
+    try { return await _junkaiSendInner(sheetId); } finally { _junkaiSending = false; }
+  }
+  async function _junkaiSendInner(sheetId) {
     if (!_junkaiReady || !extractedData || extractedData.error) return { sent: false, reason: '読み取りが終わっていません' };
     const data = extractedData;
     if (!_mercariDataMatchesPage(data)) return { sent: false, reason: '商品データが現在のページと一致しません' };
     if (_junkaiSent.has(data.url)) return { sent: true, accepted: _junkaiSent.get(data.url), duplicate: true };
     if (_isMercariSite) await _junkaiRefill(data);
     if (!_mercariDataMatchesPage(data)) return { sent: false, reason: '商品データが現在のページと一致しません' };
-    const missing = _getMissingFields(data, true);
+    const missing = _junkaiMissing(data);
     if (missing.length > 0) return { sent: false, reason: '不足項目あり: ' + missing.join('、') };
     if (_needsShippingInput(data)) return { sent: false, reason: '送料が決められない（送料の入力が必要な商品）' };
     const sync = await chrome.storage.sync.get(['spreadsheets']);
