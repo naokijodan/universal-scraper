@@ -558,7 +558,7 @@ function isNoiseText(text) {
     const shopId = idOf(document.querySelector('a[href^="/shops/profile/"]'));
     const shops = location.pathname.includes('/shops/product/');
     const root = document.querySelector('[data-testid="item-detail-container"]') || document.querySelector('[data-testid="product-detail-container"]');
-    const all = root ? Array.from(new Set(Array.from(root.querySelectorAll('a[href^="/user/profile/"], a[href^="/shops/profile/"]')).map(idOf).filter(Boolean))) : [];
+    const all = root ? Array.from(new Set(Array.from(root.querySelectorAll('a[href^="/user/profile/"], a[href^="/shops/profile/"]')).map(a => idOf(a) || '(IDが読めないリンク)'))) : []; // 読めないリンクは黙って捨てず、食い違いとして扱う
     const mine = data && data.seller ? String(data.seller).trim() : '';
     const consistent = !!mine && all.length > 0 && all.every(x => x.toLowerCase() === mine.toLowerCase());
     return { userId: userId, shopId: shopId, shops: shops, allIds: all, primaryId: consistent ? mine : '' };
