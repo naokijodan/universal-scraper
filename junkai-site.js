@@ -119,8 +119,12 @@
   function shippingUndetermined(site, doc, data) {
     if (site !== 'rakuten' && site !== 'yahooshopping' && site !== 'hardoff') return false;
     const text = (doc && doc.body && doc.body.innerText) || '';
-    if (!SHIP_SEP_RE.test(text)) return false;
+    // 抽出と同じ条件: 「送料」の語があり、無料・込みの表記が無く、金額を読めない物（「送料別」の語が無くても対象）
+    if (text.indexOf('送料') < 0) return false;
+    if (/送料無料|送料込み|送料込/.test(text)) return false;
     if (site === 'hardoff') return !data || data.shippingSource !== 'page';
+    // 楽天市場の抽出は「送料別」系の語があるときだけ金額を読む（無ければ0円のまま）
+    if (site === 'rakuten' && !SHIP_SEP_RE.test(text)) return true;
     const sels = site === 'rakuten' ? RAKUTEN_SHIP_SEL : YSHOP_SHIP_SEL;
     for (let i = 0; i < sels.length; i++) {
       const els = doc.querySelectorAll(sels[i]);
