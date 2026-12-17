@@ -157,7 +157,8 @@
   //   詳細欄    [data-testid="送料"]                    例「¥690~1,740\n\n送料について」
   // Yahoo!フリマ（全品送料無料）・ラクマ（送料込み）・メルカリ個人（着払いは金額なし）は金額が出ないので対象外（固定額）。
   // 戻り値: { state:'none'|'ok'|'unreadable'|'mismatch', min, max, raw }
-  //   none=金額が出ていない（固定額を使う） / ok=読めた（上限 max を足す） / unreadable=金額が出ているのに読めない / mismatch=2か所の値が食い違う
+  //   none=Shops以外（金額が出ない。固定額を使う） / ok=2か所とも読めて一致（上限 max を足す） / unreadable=金額が出ているのに読めない / mismatch=2か所の値が食い違う
+  //   notfound=Shops なのに2か所とも金額が見つからない / partial=Shops で片方しか読めない（この2つは送らない）
   function normYenText(s) {
     return String(s == null ? '' : s)
       .replace(/[０-９]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); })
@@ -192,9 +193,11 @@
       if (e) reads.push(parseYenRange(e.innerText || e.textContent || ''));
     }
     const shown = reads.filter(function (r) { return r.state !== 'none'; });
-    if (shown.length === 0) return { state: 'none' };
+    // メルカリShopsの送料別の商品には、2か所とも金額が出る（実測）。出ていない・片方だけのときは、セレクタの変化や描画の遅れの疑いがあるので固定額で代用しない
+    if (shown.length === 0) return { state: 'notfound' };
     const raw = shown.map(function (r) { return r.raw || ''; }).filter(Boolean).join(' / ');
     if (shown.some(function (r) { return r.state === 'unreadable'; })) return { state: 'unreadable', raw: raw };
+    if (shown.length === 1) return { state: 'partial', min: shown[0].min, max: shown[0].max, raw: raw };
     if (shown.length === 2 && (shown[0].min !== shown[1].min || shown[0].max !== shown[1].max)) return { state: 'mismatch', min: Math.min(shown[0].min, shown[1].min), max: Math.max(shown[0].max, shown[1].max), raw: raw };
     return { state: 'ok', min: shown[0].min, max: shown[0].max, raw: raw };
   }

@@ -632,6 +632,8 @@ function isNoiseText(text) {
       const shown = JunkaiSite.shippingShown(currentSite, document);
       if (shown.state === 'mismatch') return { sent: false, reason: '送料の金額が食い違う' };
       if (shown.state === 'unreadable') return { sent: false, reason: '送料の金額が読めない' };
+      if (shown.state === 'notfound') return { sent: false, reason: 'Shopsの送料表示が見つからない' };
+      if (shown.state === 'partial') return { sent: false, reason: '送料の表示が片方しか読めない' };
       if (shown.state === 'ok' && shown.max > shippingYen) return { sent: false, reason: '送料の金額がページ表示（' + shown.raw + '）より小さい' };
       if (shippingMode === 'separate') {
         // 価格は元のまま。送料は別の項目（shippingCost）として送る（シート側が受け取れる状態になってから使う）
