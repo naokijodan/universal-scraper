@@ -598,6 +598,7 @@ function isNoiseText(text) {
       shippingUndetermined: _junkaiShippingUndetermined(data),
       shippingAutoEligible: (typeof JunkaiSite !== 'undefined') && JunkaiSite.shippingAutoEligible(data.platform, _needsShippingInput(data)) && _parseBasePrice(data) !== null,
       basePrice: _parseBasePrice(data),
+      shippingShown: (typeof JunkaiSite !== 'undefined') ? JunkaiSite.shippingShown(currentSite, document) : { state: 'none' },
       ratingChecked: _ratingCheckedMap.get(data) === true, // 評価の取得を試みて数字を読めた（評価0件の出品者は reviewCount が空でも true）
       sellerIds: _junkaiSellerIds(data),
       missing: _junkaiMissing(data),
@@ -627,6 +628,11 @@ function isNoiseText(text) {
       // 巡回君が送料の自動加算を指定したとき（行ごと）だけ、小窓を出さずに送料を足した新しいデータを送る。元の data は変えない
       const auto = (typeof JunkaiSite !== 'undefined') && JunkaiSite.shippingAutoEligible(data.platform, true) && JunkaiSite.validShippingYen(shippingYen);
       if (!auto) return { sent: false, reason: '送料が決められない（送料の入力が必要な商品）' };
+      // ページに送料の金額が出ている物は、送信の直前にもう一度読んで、巡回君が決めた金額と照らす（食い違い・読めない・上限超えは送らない）
+      const shown = JunkaiSite.shippingShown(currentSite, document);
+      if (shown.state === 'mismatch') return { sent: false, reason: '送料の金額が食い違う' };
+      if (shown.state === 'unreadable') return { sent: false, reason: '送料の金額が読めない' };
+      if (shown.state === 'ok' && shown.max > shippingYen) return { sent: false, reason: '送料の金額がページ表示（' + shown.raw + '）より小さい' };
       if (shippingMode === 'separate') {
         // 価格は元のまま。送料は別の項目（shippingCost）として送る（シート側が受け取れる状態になってから使う）
         if (_parseBasePrice(data) === null) return { sent: false, reason: '送料が決められない（価格を読めない）' };

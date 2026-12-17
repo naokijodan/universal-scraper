@@ -151,5 +151,53 @@
   function shippingAutoEligible(platform, needsInput) { return !!needsInput && AUTO_SHIPPING_PLATFORMS.indexOf(platform) >= 0; }
   function validShippingYen(y) { return Number.isInteger(y) && y >= 1 && y <= 20000; }
 
-  return { shippingAutoEligible: shippingAutoEligible, validShippingYen: validShippingYen, shippingUndetermined: shippingUndetermined, RELAY_URL_RE: RELAY_URL_RE, idFromPath: idFromPath, idFromData: idFromData, dataMatchesPage: dataMatchesPage, fmtInfo: fmtInfo, sellerIds: sellerIds, _last: last };
+  // ---- ページに出ている送料の金額（メルカリShops の「送料別」商品だけ。2026-12-17 実測） ----
+  // 読む場所は決まった2か所だけ（説明文からは読まない）:
+  //   価格の下  [data-testid="product-shipping-fee"]  例「+ 送料 ¥550~1,100」
+  //   詳細欄    [data-testid="送料"]                    例「¥690~1,740\n\n送料について」
+  // Yahoo!フリマ（全品送料無料）・ラクマ（送料込み）・メルカリ個人（着払いは金額なし）は金額が出ないので対象外（固定額）。
+  // 戻り値: { state:'none'|'ok'|'unreadable'|'mismatch', min, max, raw }
+  //   none=金額が出ていない（固定額を使う） / ok=読めた（上限 max を足す） / unreadable=金額が出ているのに読めない / mismatch=2か所の値が食い違う
+  function normYenText(s) {
+    return String(s == null ? '' : s)
+      .replace(/[０-９]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); })
+      .replace(/[，、､]/g, ',')
+      .replace(/[～〜~∼]/g, '~')
+      .replace(/[￥円]/g, function (c) { return c === '円' ? '円' : '¥'; })
+      .replace(/\s+/g, ' ');
+  }
+  function parseYenRange(text) {
+    const t = normYenText(text);
+    const toks = t.match(/\d[\d,]*/g) || [];
+    if (toks.length === 0) return { state: 'none' };
+    const raw = t.replace(/送料について/g, '').replace(/送料/g, '').replace(/[+＋]/g, '').trim();
+    if (t.indexOf('¥') < 0 && t.indexOf('円') < 0) return { state: 'unreadable', raw: raw };
+    if (toks.length > 2) return { state: 'unreadable', raw: raw };
+    const nums = [];
+    for (let i = 0; i < toks.length; i++) {
+      if (!/^(\d{1,3}(,\d{3})+|\d+)$/.test(toks[i])) return { state: 'unreadable', raw: raw };
+      nums.push(parseInt(toks[i].replace(/,/g, ''), 10));
+    }
+    if (nums.length === 2 && !/\d\s*~\s*¥?\s*\d/.test(t)) return { state: 'unreadable', raw: raw }; // 2つの数字は「〜」でつながる範囲のときだけ
+    const min = Math.min.apply(null, nums), max = Math.max.apply(null, nums);
+    if (max <= 0) return { state: 'unreadable', raw: raw };
+    return { state: 'ok', min: min, max: max, raw: raw };
+  }
+  function shippingShown(site, doc) {
+    if (site !== 'mercari_shop' || !doc || !doc.querySelector) return { state: 'none' };
+    const places = ['[data-testid="product-shipping-fee"]', '[data-testid="送料"]'];
+    const reads = [];
+    for (let i = 0; i < places.length; i++) {
+      const e = doc.querySelector(places[i]);
+      if (e) reads.push(parseYenRange(e.innerText || e.textContent || ''));
+    }
+    const shown = reads.filter(function (r) { return r.state !== 'none'; });
+    if (shown.length === 0) return { state: 'none' };
+    const raw = shown.map(function (r) { return r.raw || ''; }).filter(Boolean).join(' / ');
+    if (shown.some(function (r) { return r.state === 'unreadable'; })) return { state: 'unreadable', raw: raw };
+    if (shown.length === 2 && (shown[0].min !== shown[1].min || shown[0].max !== shown[1].max)) return { state: 'mismatch', min: Math.min(shown[0].min, shown[1].min), max: Math.max(shown[0].max, shown[1].max), raw: raw };
+    return { state: 'ok', min: shown[0].min, max: shown[0].max, raw: raw };
+  }
+
+  return { shippingShown: shippingShown, parseYenRange: parseYenRange, shippingAutoEligible: shippingAutoEligible, validShippingYen: validShippingYen, shippingUndetermined: shippingUndetermined, RELAY_URL_RE: RELAY_URL_RE, idFromPath: idFromPath, idFromData: idFromData, dataMatchesPage: dataMatchesPage, fmtInfo: fmtInfo, sellerIds: sellerIds, _last: last };
 });
