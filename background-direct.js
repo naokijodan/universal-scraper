@@ -135,6 +135,8 @@ async function processDirectQueueOnce() {
   // Step B: 画像取得 + POST（lock の外＝長時間ブロックしない）
   const { topImagesBase64, imageMs } = await buildDirectImages(item.topImageUrls);
   const body = { values: item.values, sheetName: item.sheetName };
+  // 送料を別の項目で送る（shippingMode:'separate'）。受け取る列はシート側（Google のスクリプト）で決める
+  if (Number.isInteger(item.shippingCost) && item.shippingCost > 0) body.shippingCost = item.shippingCost;
   if (topImagesBase64.some(Boolean)) {
     body.topImagesBase64 = topImagesBase64;
   }
@@ -336,6 +338,7 @@ async function enqueueDirectSend(request, sender) {
         ? request.sourceLabel.trim().slice(0, 200)
         : deriveDirectSourceLabel(values),
       values: values.slice(),
+      shippingCost: (Number.isInteger(request.shippingCost) && request.shippingCost > 0 && request.shippingCost <= 20000) ? request.shippingCost : undefined, // 送料を別の項目で送るとき（巡回君の shippingMode:'separate'）
       topImageUrls: topImageUrls.slice(),
       enqueuedAt: now,
       startedAt: null,

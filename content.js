@@ -596,6 +596,8 @@ function isNoiseText(text) {
       fmt: _junkaiFmtInfo().fmt,
       fmtDetail: _junkaiFmtInfo().detail,
       shippingUndetermined: _junkaiShippingUndetermined(data),
+      shippingAutoEligible: (typeof JunkaiSite !== 'undefined') && JunkaiSite.shippingAutoEligible(data.platform, _needsShippingInput(data)) && _parseBasePrice(data) !== null,
+      basePrice: _parseBasePrice(data),
       ratingChecked: _ratingCheckedMap.get(data) === true, // 評価の取得を試みて数字を読めた（評価0件の出品者は reviewCount が空でも true）
       sellerIds: _junkaiSellerIds(data),
       missing: _junkaiMissing(data),
@@ -606,21 +608,35 @@ function isNoiseText(text) {
 
   // 確認ダイアログ・送料ポップアップを出さない「静かな送信」。
   // 人に聞く場面（不足項目あり・送料が決められない等）では送らず {sent:false, reason} を返す。
-  async function _junkaiSend(sheetId) {
+  async function _junkaiSend(sheetId, shippingYen, shippingMode) {
     if (_junkaiSending) return { sent: false, reason: '送信処理中' };
     _junkaiSending = true;
-    try { return await _junkaiSendInner(sheetId); } finally { _junkaiSending = false; }
+    try { return await _junkaiSendInner(sheetId, shippingYen, shippingMode); } finally { _junkaiSending = false; }
   }
-  async function _junkaiSendInner(sheetId) {
+  async function _junkaiSendInner(sheetId, shippingYen, shippingMode) {
+    let separateCost = null; // 送料を別の項目で送るとき（shippingMode:'separate'）の金額
     if (!_junkaiReady || !extractedData || extractedData.error) return { sent: false, reason: '読み取りが終わっていません' };
-    const data = extractedData;
+    let data = extractedData;
     if (!_junkaiDataMatches(data)) return { sent: false, reason: '商品データが現在のページと一致しません' };
     if (_junkaiSent.has(data.url)) return { sent: true, accepted: _junkaiSent.get(data.url), duplicate: true };
     if (_isMercariSite) await _junkaiRefill(data);
     if (!_junkaiDataMatches(data)) return { sent: false, reason: '商品データが現在のページと一致しません' };
     const missing = _junkaiMissing(data);
     if (missing.length > 0) return { sent: false, reason: '不足項目あり: ' + missing.join('、') };
-    if (_needsShippingInput(data)) return { sent: false, reason: '送料が決められない（送料の入力が必要な商品）' };
+    if (_needsShippingInput(data)) {
+      // 巡回君が送料の自動加算を指定したとき（行ごと）だけ、小窓を出さずに送料を足した新しいデータを送る。元の data は変えない
+      const auto = (typeof JunkaiSite !== 'undefined') && JunkaiSite.shippingAutoEligible(data.platform, true) && JunkaiSite.validShippingYen(shippingYen);
+      if (!auto) return { sent: false, reason: '送料が決められない（送料の入力が必要な商品）' };
+      if (shippingMode === 'separate') {
+        // 価格は元のまま。送料は別の項目（shippingCost）として送る（シート側が受け取れる状態になってから使う）
+        if (_parseBasePrice(data) === null) return { sent: false, reason: '送料が決められない（価格を読めない）' };
+        separateCost = shippingYen;
+      } else {
+        const adjusted = _buildShippingAdjusted(data, shippingYen);
+        if (!adjusted) return { sent: false, reason: '送料が決められない（価格を読めないため送料を足せない）' };
+        data = adjusted;
+      }
+    }
     if (_junkaiShippingUndetermined(data)) return { sent: false, reason: '送料が決められない（送料別で金額不明）' };
     // 送信直前に形式をもう一度確かめる（fixed のときだけ送る）
     const fmt = _junkaiFmt();
@@ -629,7 +645,7 @@ function isNoiseText(text) {
     const target = (sync.spreadsheets || []).find(x => x && x.id === sheetId);
     if (!target) return { sent: false, reason: '送信先（sheetId）が見つかりません' };
     // 普段の「送る」ボタンと同じ整形・同じ送信経路（exportToSpreadsheet を共有）
-    const res = await exportToSpreadsheet(data, _siteForData(data), colors, target, { quiet: true });
+    const res = await exportToSpreadsheet(data, _siteForData(data), colors, target, separateCost === null ? { quiet: true } : { quiet: true, shippingCost: separateCost });
     if (res && res.sent) {
       _junkaiSent.set(data.url, res.accepted);
       return { sent: true, accepted: res.accepted };
@@ -641,7 +657,7 @@ function isNoiseText(text) {
     if (!request || (request.action !== 'junkaiInspect' && request.action !== 'junkaiSend')) return false;
     // 自拡張機能（background.js）経由のものだけ受け付ける
     if (!sender || sender.id !== chrome.runtime.id) return false;
-    const task = request.action === 'junkaiInspect' ? _junkaiInspect(request.conditions) : _junkaiSend(request.sheetId);
+    const task = request.action === 'junkaiInspect' ? _junkaiInspect(request.conditions) : _junkaiSend(request.sheetId, request.shippingYen, request.shippingMode);
     task.then(sendResponse, (e) => sendResponse(
       request.action === 'junkaiInspect'
         ? { ready: false, error: String((e && e.message) || e) }
@@ -6679,7 +6695,9 @@ function isNoiseText(text) {
         sourceLabel: (document.title || '').slice(0, 120),
         values: values,
         topImageUrls: topImageUrls,
-        imageOutputCount: imageOutputCount
+        imageOutputCount: imageOutputCount,
+        // 送料を別の項目で送るとき（巡回君の shippingMode:'separate' のときだけ）。普段の送信には付かない
+        ...((opts && Number.isInteger(opts.shippingCost) && opts.shippingCost > 0) ? { shippingCost: opts.shippingCost } : {})
       });
 
       let _result;

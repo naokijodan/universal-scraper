@@ -145,5 +145,11 @@
     return true;
   }
 
-  return { shippingUndetermined: shippingUndetermined, RELAY_URL_RE: RELAY_URL_RE, idFromPath: idFromPath, idFromData: idFromData, dataMatchesPage: dataMatchesPage, fmtInfo: fmtInfo, sellerIds: sellerIds, _last: last };
+  // 送料の自動加算の対象: とりこみ君が送料入力の小窓を出す条件（_needsShippingInput）と同じ物のうち、メルカリ・Shops・ラクマ・Yahoo!フリマの「送料購入者負担」だけ。
+  // ヤフオクの「送料が読めない」物と、楽天・Yahoo!ショッピング・オフモールの shippingUndetermined は対象外（今までどおり送らない）
+  const AUTO_SHIPPING_PLATFORMS = ['mercari', 'mercari_shop', 'rakuma', 'paypayfurima'];
+  function shippingAutoEligible(platform, needsInput) { return !!needsInput && AUTO_SHIPPING_PLATFORMS.indexOf(platform) >= 0; }
+  function validShippingYen(y) { return Number.isInteger(y) && y >= 1 && y <= 20000; }
+
+  return { shippingAutoEligible: shippingAutoEligible, validShippingYen: validShippingYen, shippingUndetermined: shippingUndetermined, RELAY_URL_RE: RELAY_URL_RE, idFromPath: idFromPath, idFromData: idFromData, dataMatchesPage: dataMatchesPage, fmtInfo: fmtInfo, sellerIds: sellerIds, _last: last };
 });

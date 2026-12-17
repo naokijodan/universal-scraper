@@ -850,6 +850,16 @@ async function junkaiHandleExternal(req) {
     } else {
       if (typeof req.sheetId !== 'string' || !req.sheetId) return { ok: false, error: 'sheetId が不正です' };
       msg = { action: 'junkaiSend', sheetId: req.sheetId };
+      // 送料の自動加算（巡回君が行ごとに指定したときだけ）。1〜20000の整数だけ受ける。それ以外は付けない（＝従来どおり拒否になる）
+      if (req.shippingYen !== undefined) {
+        if (!Number.isInteger(req.shippingYen) || req.shippingYen < 1 || req.shippingYen > 20000) return { ok: false, error: 'shippingYen が不正です' };
+        msg.shippingYen = req.shippingYen;
+        // 送料の送り方: 'combined'（既定。価格に足した合計）か 'separate'（価格は元のまま、送料は別の項目 shippingCost）
+        if (req.shippingMode !== undefined) {
+          if (req.shippingMode !== 'combined' && req.shippingMode !== 'separate') return { ok: false, error: 'shippingMode が不正です' };
+          msg.shippingMode = req.shippingMode;
+        }
+      }
     }
     try {
       const res = await chrome.tabs.sendMessage(req.tabId, msg);
