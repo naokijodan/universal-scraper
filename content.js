@@ -493,6 +493,7 @@ function isNoiseText(text) {
   // _junkaiReady は、IIFE の最後（初回の読み取りと画面の準備がすべて終わった後）に true にする。
   // ==========================================
   let _junkaiReady = false;
+  let _junkaiReadyAt = 0; // 準備が終わった時刻（巡回君が「ボタンの出現から5秒」を待つ目安）
   const _junkaiSent = new Map(); // 同じページでの二重送信防止: 商品ID → 受付ID
   const _junkaiNormList = (v) => Array.isArray(v) ? v.filter(k => k && String(k).trim()) : (typeof v === 'string' && v ? v.split('\n').filter(k => k.trim()) : []);
 
@@ -510,6 +511,25 @@ function isNoiseText(text) {
     const rc = data.reviewCount;
     const zeroReview = rc === 0 || (typeof rc === 'string' && rc.trim() === '0');
     return _getMissingFields(data, true).filter(f => !(zeroReview && f === '評価件数'));
+  }
+
+  // 商品ページの形式（auction／fixed／unknown）。jp.mercari.com の実測した目印だけで決める（自動出品の手順 Step 3 と同じ判定）
+  function _junkaiFmt() {
+    if (location.hostname !== 'jp.mercari.com') return 'unknown';
+    const root = document.querySelector('[data-testid="item-detail-container"]') || document.querySelector('[data-testid="product-detail-container"]') || document.body;
+    const txt = (root.innerText || '').replace(/\s+/g, ' ');
+    if (document.querySelector('[data-testid="bid-button"]') || /オークション商品|入札に進む|入札する|現在\s*[¥￥]\s*\d/.test(txt)) return 'auction';
+    if (root !== document.body && /購入手続きへ/.test(txt)) return 'fixed';
+    return 'unknown';
+  }
+
+  // 出品者ID（商品ページのプロフィールリンクから。個人=/user/profile/、Shops=/shops/profile/）
+  function _junkaiSellerIds() {
+    const idOf = (a) => a ? (a.getAttribute('href') || '').split('?')[0].split('/').filter(Boolean).pop() : '';
+    const userId = idOf(document.querySelector('a[href^="/user/profile/"]'));
+    const shopId = idOf(document.querySelector('a[href^="/shops/profile/"]'));
+    const shops = location.pathname.includes('/shops/product/');
+    return { userId: userId, shopId: shopId, shops: shops, primaryId: shops ? (shopId || userId) : (userId || shopId) };
   }
 
   let _junkaiSending = false; // 送信処理中の印（並行呼び出しによる二重送信を防ぐ）
@@ -541,6 +561,10 @@ function isNoiseText(text) {
     return {
       ready: true,
       data: out,
+      buttonPresent: !!document.getElementById('unified-scraper-preview-btn'),
+      readySinceMs: Date.now() - _junkaiReadyAt,
+      fmt: _junkaiFmt(),
+      sellerIds: _junkaiSellerIds(),
       missing: _junkaiMissing(data),
       alerts: alerts,
       keywords: { exclude: foundExclude, attention: foundAttention }
@@ -564,6 +588,9 @@ function isNoiseText(text) {
     const missing = _junkaiMissing(data);
     if (missing.length > 0) return { sent: false, reason: '不足項目あり: ' + missing.join('、') };
     if (_needsShippingInput(data)) return { sent: false, reason: '送料が決められない（送料の入力が必要な商品）' };
+    // 送信直前に形式をもう一度確かめる（fixed のときだけ送る）
+    const fmt = _junkaiFmt();
+    if (fmt !== 'fixed') return { sent: false, reason: '送信直前の再確認で形式が違った（' + fmt + '）' };
     const sync = await chrome.storage.sync.get(['spreadsheets']);
     const target = (sync.spreadsheets || []).find(x => x && x.id === sheetId);
     if (!target) return { sent: false, reason: '送信先（sheetId）が見つかりません' };
@@ -10442,6 +10469,7 @@ function isNoiseText(text) {
   }
 
   // 巡回君からの問い合わせに答えてよい状態（初回の読み取り・画面の準備がすべて終わった。以降の const も初期化済み）
+  _junkaiReadyAt = Date.now();
   _junkaiReady = true;
 
 })();
