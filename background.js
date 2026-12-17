@@ -857,6 +857,35 @@ async function junkaiHandleExternal(req) {
       return { ok: false, error: String((e && e.message) || e) };
     }
   }
+  if (req.action === 'checkViewed') {
+    // みちゃった君の閲覧記録（IndexedDB の viewedItems と、旧キー mercari_viewed_items）に、記録のあるIDだけを返す。記録は書き換えない。
+    // enableMichatta が false でも、記録（DB）が既にあれば読む。DB が無いときは新しく作らず、空を返す
+    if (!Array.isArray(req.ids) || req.ids.length > 500 || !req.ids.every((x) => typeof x === 'string' && /^[A-Za-z0-9]+$/.test(x))) {
+      return { ok: false, error: 'ids が不正です（英数字の文字列の配列、最大500件）' };
+    }
+    if (typeof getViewedItemsBatch !== 'function') return { ok: false, error: 'みちゃった君の記録の読み取りが使えません' };
+    try {
+      const found = new Set();
+      let exists = false;
+      const dbName = (typeof DB_NAME === 'string') ? DB_NAME : 'MichattaKunDB';
+      try {
+        const dbs = await indexedDB.databases();
+        exists = dbs.some((d) => d.name === dbName);
+      } catch (e) {
+        const { enableMichatta } = await chrome.storage.sync.get({ enableMichatta: false });
+        exists = !!enableMichatta; // 一覧を調べられない環境では、有効なときだけ読む（新しいDBを作らないため）
+      }
+      if (exists) {
+        const r = await getViewedItemsBatch(req.ids);
+        Object.keys(r || {}).forEach((id) => found.add(id));
+      }
+      const legacy = (await chrome.storage.local.get('mercari_viewed_items')).mercari_viewed_items || {};
+      req.ids.forEach((id) => { if (legacy[id]) found.add(id); });
+      return { ok: true, viewed: req.ids.filter((id) => found.has(id)) };
+    } catch (e) {
+      return { ok: false, error: String((e && e.message) || e) };
+    }
+  }
   return { ok: false, error: '不明な action' };
 }
 
