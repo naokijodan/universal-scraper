@@ -125,14 +125,22 @@
     if (site === 'hardoff') return !data || data.shippingSource !== 'page';
     // 楽天市場の抽出は「送料別」系の語があるときだけ金額を読む（無ければ0円のまま）
     if (site === 'rakuten' && !SHIP_SEP_RE.test(text)) return true;
+    // 抽出と同じく、セレクタごとに「最初に一致した1要素」だけを見る（別の要素に金額があっても抽出は読まない）
+    const first = function (sel) {
+      try { if (doc.querySelector) return doc.querySelector(sel); const l = doc.querySelectorAll(sel); return l && l[0] ? l[0] : null; } catch (e) { return null; }
+    };
     const sels = site === 'rakuten' ? RAKUTEN_SHIP_SEL : YSHOP_SHIP_SEL;
     for (let i = 0; i < sels.length; i++) {
-      const els = doc.querySelectorAll(sels[i]);
-      for (let j = 0; j < els.length; j++) {
-        const t = els[j].innerText || els[j].textContent || '';
-        const v = numIn(t, site === 'yahooshopping');
-        if (v > 0 && (site === 'rakuten' || v <= 5000)) return false;
+      const e = first(sels[i]);
+      if (!e) continue;
+      const t = String(e.innerText || e.textContent || '').trim();
+      if (site === 'rakuten') {
+        // 楽天: 最初に文字のある要素1つだけを読む（getTextBySelectors と同じ）。そこに数字が無ければ0円
+        if (t === '') continue;
+        return numIn(t, false) <= 0;
       }
+      // Yahoo!ショッピング: 「円」を含む最初の要素が 1〜5000 円ならそれを採る。そうでなければ次のセレクタへ
+      if (t.indexOf('円') >= 0) { const v = numIn(t, true); if (v > 0 && v <= 5000) return false; }
     }
     return true;
   }
