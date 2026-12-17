@@ -809,6 +809,8 @@ chrome.runtime.onInstalled.addListener((details) => {
 // webhookUrl は絶対に返さない。
 // ==========================================
 const JUNKAI_EXTENSION_ID = 'ofgmdcmhdkhgefgckkhechplalogkaan';
+// 巡回君の中継を許すタブのURL（junkai-site.js の RELAY_URL_RE と同じ。background からは content script のファイルを読めないので写し）
+const JUNKAI_RELAY_URL_RE = /^https:\/\/(?:jp\.mercari\.com|paypayfleamarket\.yahoo\.co\.jp|auctions\.yahoo\.co\.jp|page\.auctions\.yahoo\.co\.jp|item\.fril\.jp|netmall\.hardoff\.co\.jp|item\.rakuten\.co\.jp|store\.shopping\.yahoo\.co\.jp)\//;
 
 chrome.runtime.onMessageExternal.addListener((request, sender, sendResponse) => {
   if (!sender || sender.id !== JUNKAI_EXTENSION_ID) {
@@ -836,11 +838,11 @@ async function junkaiHandleExternal(req) {
   }
   if (req.action === 'inspect' || req.action === 'send') {
     if (!Number.isInteger(req.tabId)) return { ok: false, error: 'tabId が不正です' };
-    // 中継先は jp.mercari.com のタブだけ（メルカリのホスト権限があるので tab.url が読める）
+    // 中継先は、とりこみ君が対応するサイトのタブだけ（host 権限があるので tab.url が読める）。メルカリ・Yahoo!フリマ・ヤフオク・ラクマ・オフモール・楽天市場・Yahoo!ショッピング
     let tab;
     try { tab = await chrome.tabs.get(req.tabId); } catch (e) { return { ok: false, error: 'タブが見つかりません' }; }
-    if (!tab || typeof tab.url !== 'string' || !/^https:\/\/jp\.mercari\.com\//.test(tab.url)) {
-      return { ok: false, error: '対象のタブがメルカリの商品ページではありません' };
+    if (!tab || typeof tab.url !== 'string' || !JUNKAI_RELAY_URL_RE.test(tab.url)) {
+      return { ok: false, error: '対象のタブが対応サイトの商品ページではありません' };
     }
     let msg;
     if (req.action === 'inspect') {

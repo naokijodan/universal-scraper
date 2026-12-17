@@ -76,7 +76,7 @@
         "https://fril.jp/*",
         "https://item.fril.jp/*"
       ],
-      "js": ["default_setting_json.js", "external-links.js", "content.js", "page-display.js"],
+      "js": ["default_setting_json.js", "external-links.js", "junkai-site.js", "content.js", "page-display.js"],
       "run_at": "document_idle"
     },
     {

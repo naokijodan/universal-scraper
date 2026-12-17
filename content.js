@@ -521,7 +521,18 @@ function isNoiseText(text) {
   }
 
   // 商品ページの形式（auction／fixed／unknown）。jp.mercari.com の実測した目印だけで決める（自動出品の手順 Step 3 と同じ判定）
+  // メルカリ以外のサイトは junkai-site.js（実測した形だけ。読めなければ unknown＝送らない）
+  function _junkaiFmtInfo() {
+    if (!_isMercariSite) return (typeof JunkaiSite !== 'undefined') ? JunkaiSite.fmtInfo(currentSite, document, location.pathname) : { fmt: 'unknown', detail: '' };
+    return { fmt: _junkaiFmt(), detail: '' };
+  }
+  // 商品ページのIDとデータのIDが一致するか（別商品の混入防止）。メルカリは従来の検査、他サイトは junkai-site.js
+  function _junkaiDataMatches(data) {
+    if (_isMercariSite) return _mercariDataMatchesPage(data);
+    return (typeof JunkaiSite !== 'undefined') && JunkaiSite.dataMatchesPage(currentSite, location.pathname, data);
+  }
   function _junkaiFmt() {
+    if (!_isMercariSite) return _junkaiFmtInfo().fmt;
     if (location.hostname !== 'jp.mercari.com') return 'unknown';
     const root = document.querySelector('[data-testid="item-detail-container"]') || document.querySelector('[data-testid="product-detail-container"]') || document.body;
     const txt = (root.innerText || '').replace(/\s+/g, ' ');
@@ -535,6 +546,7 @@ function isNoiseText(text) {
   // 詳細欄の中のIDがすべて data.seller と一致したときだけ primaryId にする。食い違い・詳細欄が見つからない・出品者が読めない
   // ときは primaryId を空にする（→ 巡回君は sellerPending にして送らない）。allIds は禁止リストの照合用（読めたID全部）
   function _junkaiSellerIds(data) {
+    if (!_isMercariSite) return (typeof JunkaiSite !== 'undefined') ? JunkaiSite.sellerIds(currentSite, document, location.pathname, data) : { userId: '', shopId: '', shops: false, allIds: [], primaryId: '' };
     const idOf = (a) => a ? (a.getAttribute('href') || '').split('?')[0].split('/').filter(Boolean).pop() : '';
     const userId = idOf(document.querySelector('a[href^="/user/profile/"]'));
     const shopId = idOf(document.querySelector('a[href^="/shops/profile/"]'));
@@ -551,10 +563,10 @@ function isNoiseText(text) {
   async function _junkaiInspect(conditions) {
     if (!_junkaiReady || !extractedData || extractedData.error) return { ready: false };
     const data = extractedData;
-    // メルカリ系: 手元のデータが現在のページの商品か確認（通知は出さない）
-    if (!_mercariDataMatchesPage(data)) return { ready: false };
+    // 手元のデータが現在のページの商品か確認（通知は出さない。メルカリは従来の検査、他サイトは商品IDの一致）
+    if (!_junkaiDataMatches(data)) return { ready: false };
     if (_isMercariSite) await _junkaiRefill(data);
-    if (!_mercariDataMatchesPage(data)) return { ready: false }; // 補完の await の間にページが変わっていないか再確認
+    if (!_junkaiDataMatches(data)) return { ready: false }; // 補完の await の間にページが変わっていないか再確認
     // 条件はコピーに重ねる。settings 本体・storage は書き換えない
     const cfg = Object.assign({}, settings, (conditions && typeof conditions === 'object' && !Array.isArray(conditions)) ? conditions : {});
     // キーワードは DOM を書き換えない方法（タイトル・説明文のテキストに対する判定）
@@ -577,7 +589,8 @@ function isNoiseText(text) {
       data: out,
       buttonPresent: !!document.getElementById('unified-scraper-preview-btn'),
       readySinceMs: Date.now() - _junkaiReadyAt,
-      fmt: _junkaiFmt(),
+      fmt: _junkaiFmtInfo().fmt,
+      fmtDetail: _junkaiFmtInfo().detail,
       ratingChecked: _ratingCheckedMap.get(data) === true, // 評価の取得を試みて数字を読めた（評価0件の出品者は reviewCount が空でも true）
       sellerIds: _junkaiSellerIds(data),
       missing: _junkaiMissing(data),
@@ -596,10 +609,10 @@ function isNoiseText(text) {
   async function _junkaiSendInner(sheetId) {
     if (!_junkaiReady || !extractedData || extractedData.error) return { sent: false, reason: '読み取りが終わっていません' };
     const data = extractedData;
-    if (!_mercariDataMatchesPage(data)) return { sent: false, reason: '商品データが現在のページと一致しません' };
+    if (!_junkaiDataMatches(data)) return { sent: false, reason: '商品データが現在のページと一致しません' };
     if (_junkaiSent.has(data.url)) return { sent: true, accepted: _junkaiSent.get(data.url), duplicate: true };
     if (_isMercariSite) await _junkaiRefill(data);
-    if (!_mercariDataMatchesPage(data)) return { sent: false, reason: '商品データが現在のページと一致しません' };
+    if (!_junkaiDataMatches(data)) return { sent: false, reason: '商品データが現在のページと一致しません' };
     const missing = _junkaiMissing(data);
     if (missing.length > 0) return { sent: false, reason: '不足項目あり: ' + missing.join('、') };
     if (_needsShippingInput(data)) return { sent: false, reason: '送料が決められない（送料の入力が必要な商品）' };
