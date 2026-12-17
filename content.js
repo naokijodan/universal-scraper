@@ -551,7 +551,9 @@ function isNoiseText(text) {
   // ときは primaryId を空にする（→ 巡回君は sellerPending にして送らない）。allIds は禁止リストの照合用（読めたID全部）
   function _junkaiSellerIds(data) {
     if (!_isMercariSite) return (typeof JunkaiSite !== 'undefined') ? JunkaiSite.sellerIds(currentSite, document, location.pathname, data) : { userId: '', shopId: '', shops: false, allIds: [], primaryId: '' };
-    const idOf = (a) => a ? (a.getAttribute('href') || '').split('?')[0].split('/').filter(Boolean).pop() : '';
+    // ID は「profile」の次の部分。Shops の詳細欄には /shops/profile/<ID>/details（ショップ情報詳細）のリンクもあり、最後の部分を取ると
+    // 「details」を別の出品者と読んで食い違いになる（2026-12-17 実測）
+    const idOf = (a) => { if (!a) return ''; const seg = (a.getAttribute('href') || '').split('?')[0].split('#')[0].split('/').filter(Boolean); const i = seg.indexOf('profile'); return i >= 0 && seg[i + 1] ? seg[i + 1] : ''; };
     const userId = idOf(document.querySelector('a[href^="/user/profile/"]'));
     const shopId = idOf(document.querySelector('a[href^="/shops/profile/"]'));
     const shops = location.pathname.includes('/shops/product/');
