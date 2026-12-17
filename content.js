@@ -523,13 +523,20 @@ function isNoiseText(text) {
     return 'unknown';
   }
 
-  // 出品者ID（商品ページのプロフィールリンクから。個人=/user/profile/、Shops=/shops/profile/）
-  function _junkaiSellerIds() {
+  // 出品者ID。とりこみ君が普段 data.seller を取っている方法（最初のプロフィールリンク）の値と、
+  // 商品の詳細欄（item-detail-container / product-detail-container）の中のプロフィールリンクのIDを突き合わせる。
+  // 詳細欄の中のIDがすべて data.seller と一致したときだけ primaryId にする。食い違い・詳細欄が見つからない・出品者が読めない
+  // ときは primaryId を空にする（→ 巡回君は sellerPending にして送らない）。allIds は禁止リストの照合用（読めたID全部）
+  function _junkaiSellerIds(data) {
     const idOf = (a) => a ? (a.getAttribute('href') || '').split('?')[0].split('/').filter(Boolean).pop() : '';
     const userId = idOf(document.querySelector('a[href^="/user/profile/"]'));
     const shopId = idOf(document.querySelector('a[href^="/shops/profile/"]'));
     const shops = location.pathname.includes('/shops/product/');
-    return { userId: userId, shopId: shopId, shops: shops, primaryId: shops ? (shopId || userId) : (userId || shopId) };
+    const root = document.querySelector('[data-testid="item-detail-container"]') || document.querySelector('[data-testid="product-detail-container"]');
+    const all = root ? Array.from(new Set(Array.from(root.querySelectorAll('a[href^="/user/profile/"], a[href^="/shops/profile/"]')).map(idOf).filter(Boolean))) : [];
+    const mine = data && data.seller ? String(data.seller).trim() : '';
+    const consistent = !!mine && all.length > 0 && all.every(x => x.toLowerCase() === mine.toLowerCase());
+    return { userId: userId, shopId: shopId, shops: shops, allIds: all, primaryId: consistent ? mine : '' };
   }
 
   let _junkaiSending = false; // 送信処理中の印（並行呼び出しによる二重送信を防ぐ）
@@ -564,7 +571,7 @@ function isNoiseText(text) {
       buttonPresent: !!document.getElementById('unified-scraper-preview-btn'),
       readySinceMs: Date.now() - _junkaiReadyAt,
       fmt: _junkaiFmt(),
-      sellerIds: _junkaiSellerIds(),
+      sellerIds: _junkaiSellerIds(data),
       missing: _junkaiMissing(data),
       alerts: alerts,
       keywords: { exclude: foundExclude, attention: foundAttention }
