@@ -561,6 +561,8 @@ function isNoiseText(text) {
     // コメント欄（comment-list）の中は、コメントした人（出品者以外）のリンクがあるので照合に使わない（2026-12-17 実測）
     const all = root ? Array.from(new Set(Array.from(root.querySelectorAll('a[href^="/user/profile/"], a[href^="/shops/profile/"]')).filter(a => !a.closest('[data-testid="comment-list"]')).map(a => idOf(a) || '(IDが読めないリンク)'))) : []; // 読めないリンクは黙って捨てず、食い違いとして扱う
     const mine = data && data.seller ? String(data.seller).trim() : '';
+    // all.length > 0 は外さないこと: data.seller はページ全体の最初のプロフィールリンクから取るので、出品者欄が読めずコメント欄だけのときは
+    // コメントした人になりうる。そのときは all が空になり、primaryId を空（送らない）にして守る
     const consistent = !!mine && all.length > 0 && all.every(x => x.toLowerCase() === mine.toLowerCase());
     return { userId: userId, shopId: shopId, shops: shops, allIds: all, primaryId: consistent ? mine : '' };
   }
