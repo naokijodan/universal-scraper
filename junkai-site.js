@@ -106,5 +106,32 @@
     return { userId: uniq[0] || '', shopId: '', shops: false, allIds: all, primaryId: consistent ? mine : '' };
   }
 
-  return { RELAY_URL_RE: RELAY_URL_RE, idFromPath: idFromPath, idFromData: idFromData, dataMatchesPage: dataMatchesPage, fmtInfo: fmtInfo, sellerIds: sellerIds, _last: last };
+  // 「送料別」なのに送料の金額を読めていない（楽天市場・Yahoo!ショッピング・オフモール）。
+  // 抽出側は金額が読めないと送料0円のまま価格を出すので、巡回君の受け口ではこの物を送らない（抽出・普段の動きは変えない）。
+  // 読み方は各サイトの抽出関数（extractRakutenProductInfo / extractYahooShoppingProductData / readHardoffShippingFromPage）と同じ
+  const SHIP_SEP_RE = /送料別|別途送料|送料は別途|送料別途/;
+  const RAKUTEN_SHIP_SEL = ['span.shipping_cost', '.postage', '.delivery_price', '[class*="shipping"]', '[class*="postage"]', '.shippingCost'];
+  const YSHOP_SHIP_SEL = ['span[class*="shipping"]', 'span[class*="Shipping"]', 'div[class*="shipping"]', 'div[class*="Shipping"]', '[class*="postage"]', '[class*="delivery"]'];
+  function numIn(t, needYen) {
+    const m = String(t || '').match(needYen ? /(\d[\d,]*)\s*円/ : /(\d[\d,]*)/);
+    return m ? parseInt(m[1].replace(/,/g, ''), 10) : 0;
+  }
+  function shippingUndetermined(site, doc, data) {
+    if (site !== 'rakuten' && site !== 'yahooshopping' && site !== 'hardoff') return false;
+    const text = (doc && doc.body && doc.body.innerText) || '';
+    if (!SHIP_SEP_RE.test(text)) return false;
+    if (site === 'hardoff') return !data || data.shippingSource !== 'page';
+    const sels = site === 'rakuten' ? RAKUTEN_SHIP_SEL : YSHOP_SHIP_SEL;
+    for (let i = 0; i < sels.length; i++) {
+      const els = doc.querySelectorAll(sels[i]);
+      for (let j = 0; j < els.length; j++) {
+        const t = els[j].innerText || els[j].textContent || '';
+        const v = numIn(t, site === 'yahooshopping');
+        if (v > 0 && (site === 'rakuten' || v <= 5000)) return false;
+      }
+    }
+    return true;
+  }
+
+  return { shippingUndetermined: shippingUndetermined, RELAY_URL_RE: RELAY_URL_RE, idFromPath: idFromPath, idFromData: idFromData, dataMatchesPage: dataMatchesPage, fmtInfo: fmtInfo, sellerIds: sellerIds, _last: last };
 });

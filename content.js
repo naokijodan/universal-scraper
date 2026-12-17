@@ -531,6 +531,10 @@ function isNoiseText(text) {
     if (_isMercariSite) return _mercariDataMatchesPage(data);
     return (typeof JunkaiSite !== 'undefined') && JunkaiSite.dataMatchesPage(currentSite, location.pathname, data);
   }
+  // 送料別で金額不明（楽天市場・Yahoo!ショッピング・オフモール）。巡回君の経路だけで使い、普段の抽出・送信は変えない
+  function _junkaiShippingUndetermined(data) {
+    return !_isMercariSite && typeof JunkaiSite !== 'undefined' && JunkaiSite.shippingUndetermined(currentSite, document, data);
+  }
   function _junkaiFmt() {
     if (!_isMercariSite) return _junkaiFmtInfo().fmt;
     if (location.hostname !== 'jp.mercari.com') return 'unknown';
@@ -591,6 +595,7 @@ function isNoiseText(text) {
       readySinceMs: Date.now() - _junkaiReadyAt,
       fmt: _junkaiFmtInfo().fmt,
       fmtDetail: _junkaiFmtInfo().detail,
+      shippingUndetermined: _junkaiShippingUndetermined(data),
       ratingChecked: _ratingCheckedMap.get(data) === true, // 評価の取得を試みて数字を読めた（評価0件の出品者は reviewCount が空でも true）
       sellerIds: _junkaiSellerIds(data),
       missing: _junkaiMissing(data),
@@ -616,6 +621,7 @@ function isNoiseText(text) {
     const missing = _junkaiMissing(data);
     if (missing.length > 0) return { sent: false, reason: '不足項目あり: ' + missing.join('、') };
     if (_needsShippingInput(data)) return { sent: false, reason: '送料が決められない（送料の入力が必要な商品）' };
+    if (_junkaiShippingUndetermined(data)) return { sent: false, reason: '送料が決められない（送料別で金額不明）' };
     // 送信直前に形式をもう一度確かめる（fixed のときだけ送る）
     const fmt = _junkaiFmt();
     if (fmt !== 'fixed') return { sent: false, reason: '送信直前の再確認で形式が違った（' + fmt + '）' };
