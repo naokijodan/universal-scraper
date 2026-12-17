@@ -7039,8 +7039,11 @@ function isNoiseText(text) {
         const lines = shopsText.split('\n').filter(line => line.trim() !== '');
         _log('[getSellerRating] shops-information 行分割:', lines);
 
+        // 2026-12-17 実測: 今は「ショップ名 / 5/5 / 86678 / 優良ショップ」の形。星の行（5/5・4.8/5）を件数と読まないよう飛ばし、
+        // 数字だけの行（カンマ可）の最初を評価数にする（以前の「ショップ名 / 評価数 / メルカリShops」の形も同じく読める）
         if (lines.length >= 2) {
-          const reviewCount = parseInt(lines[1].trim());
+          const countLine = lines.slice(1).map(l => l.trim()).find(l => /^\d[\d,]*$/.test(l));
+          const reviewCount = countLine ? parseInt(countLine.replace(/,/g, ''), 10) : NaN;
           if (!Number.isNaN(reviewCount) && reviewCount > 0) {
             _log('[getSellerRating] ショップ評価数取得成功:', reviewCount);
             return { reviewCount: String(reviewCount), badRate: '' };
@@ -7052,9 +7055,9 @@ function isNoiseText(text) {
       const bodyText = document.body.innerText || '';
 
       // パターン1: 「優良ショップ」の直前にある数字（優良ショップバッジがある場合）
-      const excellentShopMatch = bodyText.match(/(\d{1,5})\s*優良ショップ/);
+      const excellentShopMatch = bodyText.match(/(?<![\d,\/])(\d[\d,]*)\s*優良ショップ/); // 6桁以上・カンマ付きでも途中から読まない
       if (excellentShopMatch) {
-        const total = parseInt(excellentShopMatch[1]);
+        const total = parseInt(excellentShopMatch[1].replace(/,/g, ''), 10);
         _log('[getSellerRating] ショップ星評価取得（優良ショップ前）:', total);
         return { reviewCount: String(total), badRate: '' };
       }
