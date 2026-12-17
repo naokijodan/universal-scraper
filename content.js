@@ -7055,7 +7055,7 @@ function isNoiseText(text) {
       const bodyText = document.body.innerText || '';
 
       // パターン1: 「優良ショップ」の直前にある数字（優良ショップバッジがある場合）
-      const excellentShopMatch = bodyText.match(/(?<![\d,\/])(\d[\d,]*)\s*優良ショップ/); // 6桁以上・カンマ付きでも途中から読まない
+      const excellentShopMatch = bodyText.match(/(?<![\d,\/.])(\d[\d,]*)\s*優良ショップ/); // 6桁以上・カンマ付きでも途中から読まない
       if (excellentShopMatch) {
         const total = parseInt(excellentShopMatch[1].replace(/,/g, ''), 10);
         _log('[getSellerRating] ショップ星評価取得（優良ショップ前）:', total);
@@ -7068,9 +7068,9 @@ function isNoiseText(text) {
         const sectionText = shopSectionMatch[0];
         _log('[getSellerRating] ショップ情報セクション:', sectionText.substring(0, 100));
 
-        const shopsMatch = sectionText.match(/(\d{1,6})\s*メルカリShops/);
+        const shopsMatch = sectionText.match(/(?<![\d,\/.])(\d[\d,]*)\s*メルカリShops/); // 星（5/5）・小数・カンマ付きの途中から読まない
         if (shopsMatch) {
-          const total = parseInt(shopsMatch[1]);
+          const total = parseInt(shopsMatch[1].replace(/,/g, ''), 10);
           _log('[getSellerRating] ショップ星評価取得（メルカリShops前）:', total);
           return { reviewCount: String(total), badRate: '' };
         }
