@@ -199,6 +199,10 @@ const _getFrilEstimatedListedDate = () => {
   }
 };
 
+// 巡回君用: 評価の取得を試みて評価の数字を読めたか（データ → 真偽）。評価0件の出品者（数字が0と読めた）と、取得できなかった場合を区別するため。
+// データ本体には足さない（送信・複製の中身を変えないため）
+const _ratingCheckedMap = new WeakMap();
+
 // 共通ヘルパー: 合計・悪い評価率の計算
 const _calcRatingResult = (good, bad, normal, totalFallback, platform) => {
   const nums = [good, normal, bad].filter(v => typeof v === 'number' && !Number.isNaN(v));
@@ -218,7 +222,9 @@ const _calcRatingResult = (good, bad, normal, totalFallback, platform) => {
     badRate, good, bad, normal
   });
 
-  return { reviewCount: total ? String(total) : '', badRate };
+  // ratingChecked: 良い/普通/悪いの数字を読めた、または合計の数字を読めた（0を含む）
+  const ratingChecked = nums.length > 0 || (typeof totalFallback === 'number' && !Number.isNaN(totalFallback));
+  return { reviewCount: total ? String(total) : '', badRate, ratingChecked };
 };
 
 // Universal Product Scraper - Content Script
@@ -509,7 +515,8 @@ function isNoiseText(text) {
   // （新規出品者は「評価件数が少ない」の警告で判定される）。_getMissingFields 自体は普段の動作のため変えない
   function _junkaiMissing(data) {
     const rc = data.reviewCount;
-    const zeroReview = rc === 0 || (typeof rc === 'string' && rc.trim() === '0');
+    // 評価の取得を試みて数字を読めた（ratingChecked）のに空なら、評価0件の出品者。不足にしない
+    const zeroReview = rc === 0 || (typeof rc === 'string' && rc.trim() === '0') || (_ratingCheckedMap.get(data) === true && (rc === '' || rc === null || rc === undefined));
     return _getMissingFields(data, true).filter(f => !(zeroReview && f === '評価件数'));
   }
 
@@ -571,6 +578,7 @@ function isNoiseText(text) {
       buttonPresent: !!document.getElementById('unified-scraper-preview-btn'),
       readySinceMs: Date.now() - _junkaiReadyAt,
       fmt: _junkaiFmt(),
+      ratingChecked: _ratingCheckedMap.get(data) === true, // 評価の取得を試みて数字を読めた（評価0件の出品者は reviewCount が空でも true）
       sellerIds: _junkaiSellerIds(data),
       missing: _junkaiMissing(data),
       alerts: alerts,
@@ -7143,7 +7151,7 @@ function isNoiseText(text) {
     return _calcRatingResult(good, bad, normal, totalFromSellerLink, 'Mercari');
     } catch (e) {
     console.error('[getSellerRating] エラー:', e);
-    return { reviewCount: '', badRate: '' };
+    return { reviewCount: '', badRate: '', ratingChecked: false };
     }
   }
 
@@ -7158,6 +7166,7 @@ function isNoiseText(text) {
 
     const rating = await _mercariGetSellerRating({ assistPollMax: 0 });
     if (!_mercariDataMatchesPage(extractedData)) return false; // await中に別商品へ遷移していたら書き込まない
+    if (rating.ratingChecked) _ratingCheckedMap.set(extractedData, true);
     let filled = false;
 
     if (!extractedData.reviewCount && rating.reviewCount) {
@@ -7458,7 +7467,7 @@ function isNoiseText(text) {
       _log('評価件数:', rating.reviewCount);
       _log('悪い評価率:', rating.badRate);
 
-      return {
+      const _mercariData = {
         platform: 'mercari',
         url: itemId, // 商品ID（mから始まるコード）
         price: price,
@@ -7479,6 +7488,8 @@ function isNoiseText(text) {
         badRate: rating.badRate, // 悪い評価率
         keywords: '' // キーワード検知は別途処理
       };
+      _ratingCheckedMap.set(_mercariData, !!rating.ratingChecked);
+      return _mercariData;
 
     } catch (error) {
       console.error('❌ メルカリ抽出エラー:', error);
