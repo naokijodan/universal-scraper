@@ -17,6 +17,9 @@
   "background": {
     "service_worker": "background.js"
   },
+  "externally_connectable": {
+    "ids": ["ofgmdcmhdkhgefgckkhechplalogkaan"]
+  },
   "action": {
     "default_icon": {
       "16": "icon128.png",

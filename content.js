@@ -485,6 +485,94 @@ function isNoiseText(text) {
 
   const colors = siteColors[currentSite];
 
+  // ==========================================
+  // 巡回君（別の拡張機能）との受け渡し（junkaiInspect / junkaiSend）
+  // 巡回君からの依頼（background.js 経由の chrome.tabs.sendMessage）が来たときだけ動く。
+  // 普段の利用者（巡回君を入れていない人）の動作には影響しない。
+  // 登録はここ（早い位置）で行い、読み取りが終わるまでは {ready:false} を返す。
+  // _junkaiReady は、IIFE の最後（初回の読み取りと画面の準備がすべて終わった後）に true にする。
+  // ==========================================
+  let _junkaiReady = false;
+  const _junkaiSent = new Map(); // 同じページでの二重送信防止: 商品ID → 受付ID
+  const _junkaiNormList = (v) => Array.isArray(v) ? v.filter(k => k && String(k).trim()) : (typeof v === 'string' && v ? v.split('\n').filter(k => k.trim()) : []);
+
+  // 不足項目の補完（「送る」ボタンと同じ補完。DOM読み取りのみ）
+  async function _junkaiRefill(data) {
+    _mercariRefillDates(data);
+    await _mercariRefillSellerRating(data);
+    _mercariRefillDescription(data);
+    _mercariRefillImages(data);
+  }
+
+  async function _junkaiInspect(conditions) {
+    if (!_junkaiReady || !extractedData || extractedData.error) return { ready: false };
+    const data = extractedData;
+    // メルカリ系: 手元のデータが現在のページの商品か確認（通知は出さない）
+    if (!_mercariDataMatchesPage(data)) return { ready: false };
+    if (_isMercariSite) await _junkaiRefill(data);
+    // 条件はコピーに重ねる。settings 本体・storage は書き換えない
+    const cfg = Object.assign({}, settings, (conditions && typeof conditions === 'object' && !Array.isArray(conditions)) ? conditions : {});
+    // キーワードは DOM を書き換えない方法（タイトル・説明文のテキストに対する判定）
+    const exKw = _junkaiNormList(cfg.alertKeywords);
+    const atKw = _junkaiNormList(cfg.popupKeywords);
+    const t = detectKeywords(data.name || data.title || '', exKw, atKw);
+    const d = detectKeywords(data.description || '', exKw, atKw);
+    const foundExclude = [...new Set([...t.excludeMatches, ...d.excludeMatches])];
+    const foundAttention = [...new Set([...t.alertMatches, ...d.alertMatches])];
+    const alerts = computeAlerts(data, { foundExcludeKeywords: foundExclude, foundAttentionKeywords: foundAttention }, cfg)
+      .map(a => ({ type: a.type, title: a.title, message: a.message }));
+    const imgs = Array.isArray(data.imageUrl) ? data.imageUrl : (typeof data.imageUrl === 'string' ? _splitImageUrls(data.imageUrl) : []);
+    const out = {};
+    ['platform', 'url', 'price', 'name', 'description', 'seller', 'condition', 'shippingPayer', 'shippingMethod', 'shipFrom',
+      'handlingDays', 'listedFmt', 'updatedFmt', 'listedElapsedDays', 'updatedElapsedDays', 'reviewCount', 'badRate'
+    ].forEach(k => { out[k] = data[k] === undefined ? null : data[k]; });
+    out.imageUrl = imgs;
+    return {
+      ready: true,
+      data: out,
+      missing: _getMissingFields(data, true),
+      alerts: alerts,
+      keywords: { exclude: foundExclude, attention: foundAttention }
+    };
+  }
+
+  // 確認ダイアログ・送料ポップアップを出さない「静かな送信」。
+  // 人に聞く場面（不足項目あり・送料が決められない等）では送らず {sent:false, reason} を返す。
+  async function _junkaiSend(sheetId) {
+    if (!_junkaiReady || !extractedData || extractedData.error) return { sent: false, reason: '読み取りが終わっていません' };
+    const data = extractedData;
+    if (!_mercariDataMatchesPage(data)) return { sent: false, reason: '商品データが現在のページと一致しません' };
+    if (_junkaiSent.has(data.url)) return { sent: true, accepted: _junkaiSent.get(data.url), duplicate: true };
+    if (_isMercariSite) await _junkaiRefill(data);
+    if (!_mercariDataMatchesPage(data)) return { sent: false, reason: '商品データが現在のページと一致しません' };
+    const missing = _getMissingFields(data, true);
+    if (missing.length > 0) return { sent: false, reason: '不足項目あり: ' + missing.join('、') };
+    if (_needsShippingInput(data)) return { sent: false, reason: '送料が決められない（送料の入力が必要な商品）' };
+    const sync = await chrome.storage.sync.get(['spreadsheets']);
+    const target = (sync.spreadsheets || []).find(x => x && x.id === sheetId);
+    if (!target) return { sent: false, reason: '送信先（sheetId）が見つかりません' };
+    // 普段の「送る」ボタンと同じ整形・同じ送信経路（exportToSpreadsheet を共有）
+    const res = await exportToSpreadsheet(data, _siteForData(data), colors, target, { quiet: true });
+    if (res && res.sent) {
+      _junkaiSent.set(data.url, res.accepted);
+      return { sent: true, accepted: res.accepted };
+    }
+    return { sent: false, reason: (res && res.reason) || '送信できませんでした' };
+  }
+
+  chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+    if (!request || (request.action !== 'junkaiInspect' && request.action !== 'junkaiSend')) return false;
+    // 自拡張機能（background.js）経由のものだけ受け付ける
+    if (!sender || sender.id !== chrome.runtime.id) return false;
+    const task = request.action === 'junkaiInspect' ? _junkaiInspect(request.conditions) : _junkaiSend(request.sheetId);
+    task.then(sendResponse, (e) => sendResponse(
+      request.action === 'junkaiInspect'
+        ? { ready: false, error: String((e && e.message) || e) }
+        : { sent: false, reason: '内部エラー: ' + String((e && e.message) || e) }
+    ));
+    return true;
+  });
+
   // ページ上の要素をハイライト表示する関数
   function highlightPageElements() {
     _log('🎨 ページ要素のハイライト開始');
@@ -760,16 +848,9 @@ function isNoiseText(text) {
     };
   }
 
-  // アラートバッジを表示する関数（フリマサイト用）
-  function showAlertBadges(data, keywordInfo) {
-    if (!data) return;
-
-    _log('🚨 アラートバッジ表示開始');
-
-    // 既存のアラートコンテナを削除
-    const existing = document.getElementById('unified-scraper-alerts');
-    if (existing) existing.remove();
-
+  // アラートの判定だけを行う関数（DOMには触らない）。cfg は設定オブジェクト（settings 本体、または巡回君の条件を重ねたコピー）。
+  // showAlertBadges（描画）と、巡回君からの問い合わせ（junkaiInspect）の両方から使う。
+  function computeAlerts(data, keywordInfo, cfg) {
     const alerts = [];
 
     // キーワード検出アラートを追加
@@ -794,9 +875,9 @@ function isNoiseText(text) {
     }
 
     // 除外セラーのチェック（完全一致のみ。部分一致は誤検知するため使わない）
-    if (data.seller && Array.isArray(settings.excludeSellerIds) && settings.excludeSellerIds.length > 0) {
+    if (data.seller && Array.isArray(cfg.excludeSellerIds) && cfg.excludeSellerIds.length > 0) {
       const sellerId = data.seller.toString().trim().toLowerCase();
-      const isExcludedSeller = settings.excludeSellerIds.some(id =>
+      const isExcludedSeller = cfg.excludeSellerIds.some(id =>
         id && id.toString().trim().toLowerCase() === sellerId
       );
       if (isExcludedSeller) {
@@ -810,9 +891,9 @@ function isNoiseText(text) {
     }
 
     // 除外配送方法のチェック（部分一致。サイトごとに「普通郵便（定形、定形外）」のような表記揺れがあるため）
-    if (data.shippingMethod && Array.isArray(settings.excludeShippingMethods) && settings.excludeShippingMethods.length > 0) {
+    if (data.shippingMethod && Array.isArray(cfg.excludeShippingMethods) && cfg.excludeShippingMethods.length > 0) {
       const shippingMethod = data.shippingMethod.toString();
-      const matchedShippingMethods = settings.excludeShippingMethods
+      const matchedShippingMethods = cfg.excludeShippingMethods
         .map(word => (word || '').toString().trim())
         .filter(word => word && shippingMethod.includes(word));
       if (matchedShippingMethods.length > 0) {
@@ -828,7 +909,7 @@ function isNoiseText(text) {
     // 発送元地域のチェック（北海道・沖縄）。shipFrom を持たないサイトでは何もしない
     if (data.shipFrom) {
       const shipFrom = data.shipFrom.toString();
-      if (settings.alertShipFromHokkaido !== false && shipFrom.includes('北海道')) {
+      if (cfg.alertShipFromHokkaido !== false && shipFrom.includes('北海道')) {
         alerts.push({
           type: 'warning',
           icon: '⚠️',
@@ -836,7 +917,7 @@ function isNoiseText(text) {
           message: shipFrom
         });
       }
-      if (settings.alertShipFromOkinawa !== false && shipFrom.includes('沖縄')) {
+      if (cfg.alertShipFromOkinawa !== false && shipFrom.includes('沖縄')) {
         alerts.push({
           type: 'warning',
           icon: '⚠️',
@@ -847,14 +928,14 @@ function isNoiseText(text) {
     }
 
     // 悪い評価率のチェック
-    if (settings.alertBadRate && data.badRate) {
+    if (cfg.alertBadRate && data.badRate) {
       const badRate = parseFloat(data.badRate);
-      if (!isNaN(badRate) && badRate >= settings.alertBadRate) {
+      if (!isNaN(badRate) && badRate >= cfg.alertBadRate) {
         alerts.push({
           type: 'error',
           icon: '🚨',
           title: '悪い評価率が高い',
-          message: `${badRate}% (基準: ${settings.alertBadRate}%以上)`
+          message: `${badRate}% (基準: ${cfg.alertBadRate}%以上)`
         });
       }
     }
@@ -883,15 +964,15 @@ function isNoiseText(text) {
     const frimaPlatforms = ['mercari', 'mercari_shop', 'yahuoku', 'paypayfurima', 'rakuma'];
     const isFrimaPlatform = frimaPlatforms.includes(data.platform);
 
-    if (settings.alertLowReviewCount !== null && settings.alertLowReviewCount !== undefined &&
+    if (cfg.alertLowReviewCount !== null && cfg.alertLowReviewCount !== undefined &&
         data.reviewCount !== null && data.reviewCount !== undefined && data.reviewCount !== '') {
       const reviewCount = parseInt(data.reviewCount);
-      if (!isNaN(reviewCount) && reviewCount <= settings.alertLowReviewCount) {
+      if (!isNaN(reviewCount) && reviewCount <= cfg.alertLowReviewCount) {
         alerts.push({
           type: 'warning',
           icon: '⚠️',
           title: '評価件数が少ない',
-          message: `${reviewCount}件 (基準: ${settings.alertLowReviewCount}件以下)`
+          message: `${reviewCount}件 (基準: ${cfg.alertLowReviewCount}件以下)`
         });
       }
     } else if (isFrimaPlatform && (data.reviewCount === null || data.reviewCount === undefined || data.reviewCount === '')) {
@@ -905,7 +986,7 @@ function isNoiseText(text) {
     }
 
     // 出品経過日数のチェック（ヤフオクの場合は終了までの残り日数）
-    if (settings.alertDaysFromListing && data.listedElapsedDays) {
+    if (cfg.alertDaysFromListing && data.listedElapsedDays) {
       const days = parseFloat(data.listedElapsedDays);
 
       // ヤフオクの場合は終了までの残り日数として扱う
@@ -920,26 +1001,26 @@ function isNoiseText(text) {
         }
       } else {
         // フリマサイトの場合は出品からの経過日数
-        if (!isNaN(days) && days >= settings.alertDaysFromListing) {
+        if (!isNaN(days) && days >= cfg.alertDaysFromListing) {
           alerts.push({
             type: 'info',
             icon: '📅',
             title: '出品から時間が経過',
-            message: `${Math.floor(days)}日経過 (基準: ${settings.alertDaysFromListing}日以上)`
+            message: `${Math.floor(days)}日経過 (基準: ${cfg.alertDaysFromListing}日以上)`
           });
         }
       }
     }
 
     // 更新経過日数のチェック（ヤフオクでは表示しない）
-    if (data.platform !== 'yahuoku' && settings.alertDaysFromUpdate && data.updatedElapsedDays) {
+    if (data.platform !== 'yahuoku' && cfg.alertDaysFromUpdate && data.updatedElapsedDays) {
       const elapsedDays = parseFloat(data.updatedElapsedDays);
-      if (!isNaN(elapsedDays) && elapsedDays >= settings.alertDaysFromUpdate) {
+      if (!isNaN(elapsedDays) && elapsedDays >= cfg.alertDaysFromUpdate) {
         alerts.push({
           type: 'info',
           icon: '🔄',
           title: '更新から時間が経過',
-          message: `${Math.floor(elapsedDays)}日経過 (基準: ${settings.alertDaysFromUpdate}日以上)`
+          message: `${Math.floor(elapsedDays)}日経過 (基準: ${cfg.alertDaysFromUpdate}日以上)`
         });
       }
     }
@@ -961,7 +1042,7 @@ function isNoiseText(text) {
     }
 
     // 発送日数のチェック（4〜7日、または8日以上）
-    if (settings.alertHandlingDays && data.handlingDays) {
+    if (cfg.alertHandlingDays && data.handlingDays) {
       const handlingDaysText = data.handlingDays.toString();
       const rangeMatch = handlingDaysText.match(/(\d+)[〜～~](\d+)/);
       const singleMatch = handlingDaysText.match(/(\d+)/);
@@ -989,6 +1070,21 @@ function isNoiseText(text) {
         });
       }
     }
+
+    return alerts;
+  }
+
+  // アラートバッジを表示する関数（フリマサイト用）
+  function showAlertBadges(data, keywordInfo) {
+    if (!data) return;
+
+    _log('🚨 アラートバッジ表示開始');
+
+    // 既存のアラートコンテナを削除
+    const existing = document.getElementById('unified-scraper-alerts');
+    if (existing) existing.remove();
+
+    const alerts = computeAlerts(data, keywordInfo, settings);
 
     if (alerts.length === 0) {
       _log('✅ アラート条件に該当なし');
@@ -6274,16 +6370,20 @@ function isNoiseText(text) {
    * @param {string} site - サイト名 ('ebay', 'rakuten', 'amazon')
    * @param {Object} colors - サイトカラー
    */
-  async function exportToSpreadsheet(data, site, colors, overrideTarget) {
+  async function exportToSpreadsheet(data, site, colors, overrideTarget, opts) {
+    // 巡回君（junkaiSend）用: opts.quiet が true のとき通知を出さず、結果を {sent, reason, accepted} で返す。
+    // 普段のボタン経由（opts なし）の動作は従来どおり（戻り値は呼び出し側で使っていない）
+    const _quiet = !!(opts && opts.quiet);
+    const _notify = (...a) => { if (!_quiet) showNotification(...a); };
     // ヤフオク: 送料が読めない商品は送信しない
     if (_yahooSendBlocked(data)) {
-      showNotification('エラー', _YAHOO_SHIPPING_BLOCK_MSG, 'error', colors);
-      return;
+      _notify('エラー', _YAHOO_SHIPPING_BLOCK_MSG, 'error', colors);
+      return { sent: false, reason: '送料が読めない商品のため送れません' };
     }
     // メルカリ: 送信直前の最終確認（データの商品IDが現在ページと違えば送らない）
     if (!_mercariDataMatchesPage(data)) {
-      showNotification('エラー', '商品データが現在のページと一致しません。ページを再読み込みしてください。', 'error', colors);
-      return;
+      _notify('エラー', '商品データが現在のページと一致しません。ページを再読み込みしてください。', 'error', colors);
+      return { sent: false, reason: '商品データが現在のページと一致しません' };
     }
     try {
       // 同期設定（スプレッドシート、画像枚数）を取得
@@ -6295,13 +6395,13 @@ function isNoiseText(text) {
 
       // スプレッドシートが未登録の場合
       if (spreadsheets.length === 0) {
-        showNotification(
+        _notify(
           '設定が必要です',
           'スプレッドシートが登録されていません。拡張機能の設定画面を開いてください。',
           'error',
           colors
         );
-        return;
+        return { sent: false, reason: 'スプレッドシートが登録されていません' };
       }
 
       // 選択されたスプレッドシートを取得
@@ -6315,24 +6415,24 @@ function isNoiseText(text) {
         const selectedSheetId = selector ? selector.value : localSettings.lastUsedSheetId;
 
         if (!selectedSheetId) {
-          showNotification(
+          _notify(
             'エラー',
             '出力先スプレッドシートを選択してください。\n最初に「内容確認・コピー」ボタンから出力先を選択してください。',
             'error',
             colors
           );
-          return;
+          return { sent: false, reason: '出力先が選択されていません' };
         }
 
         selectedSheet = spreadsheets.find(s => s.id === selectedSheetId);
         if (!selectedSheet) {
-          showNotification(
+          _notify(
             'エラー',
             '選択されたスプレッドシートが見つかりません',
             'error',
             colors
           );
-          return;
+          return { sent: false, reason: '選択されたスプレッドシートが見つかりません' };
         }
 
         // 最後に使ったシートIDを保存（ローカルストレージ）
@@ -6505,39 +6605,45 @@ function isNoiseText(text) {
         imageOutputCount: imageOutputCount
       });
 
+      let _result;
       if (response && response.accepted) {
+        _result = { sent: true, accepted: response.id || true };
         // v1.6.6: 直接送信はバックグラウンドで非同期処理される。受付通知のみ表示。
-        showNotification(
+        _notify(
           '送信を受け付けました',
           `「${selectedSheet.name}」の「${selectedSheet.sheetName}」へ裏で送信中です。タブを閉じても送信は続きます。結果は設定画面の「直接送信の履歴」で確認できます。`,
           'success',
           colors
         );
       } else if (response.success) {
+        _result = { sent: true, accepted: false };
         // 成功時の通知（後方互換：accepted が無い旧形式応答が来た場合）
-        showNotification(
+        _notify(
           '成功',
           `「${selectedSheet.name}」の「${selectedSheet.sheetName}」に追加しました！`,
           'success',
           colors
         );
       } else {
+        _result = { sent: false, reason: '送信に失敗: ' + (response.error || '不明') };
         // エラー時の通知
-        showNotification(
+        _notify(
           'エラー',
           `エクスポートに失敗しました: ${response.error}`,
           'error',
           colors
         );
       }
+      return _result;
     } catch (error) {
       console.error('Export error:', error);
-      showNotification(
+      _notify(
         'エラー',
         `エラーが発生しました: ${error.message}`,
         'error',
         colors
       );
+      return { sent: false, reason: 'エラー: ' + (error && error.message || error) };
     }
   }
 
@@ -10318,5 +10424,8 @@ function isNoiseText(text) {
   } else {
     _log('⚠️ 外部リンク機能が読み込まれていません');
   }
+
+  // 巡回君からの問い合わせに答えてよい状態（初回の読み取り・画面の準備がすべて終わった。以降の const も初期化済み）
+  _junkaiReady = true;
 
 })();

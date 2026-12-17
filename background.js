@@ -801,3 +801,72 @@ chrome.runtime.onInstalled.addListener((details) => {
       console.error('[migrate] flag failed:', e?.message || e));
   }
 });
+
+// ==========================================
+// 巡回君（別の拡張機能）との受け渡し
+// 巡回君の固定IDからの依頼だけを受け付ける。巡回君を入れていない人の動作には影響しない
+// （依頼が来たときだけ動く。起動時の挨拶は、相手がいなければ失敗して無視される）。
+// webhookUrl は絶対に返さない。
+// ==========================================
+const JUNKAI_EXTENSION_ID = 'ofgmdcmhdkhgefgckkhechplalogkaan';
+
+chrome.runtime.onMessageExternal.addListener((request, sender, sendResponse) => {
+  if (!sender || sender.id !== JUNKAI_EXTENSION_ID) {
+    sendResponse({ ok: false, error: 'not allowed' });
+    return false;
+  }
+  junkaiHandleExternal(request || {})
+    .then(sendResponse)
+    .catch((e) => sendResponse({ ok: false, error: String((e && e.message) || e) }));
+  return true; // 非同期で応答する
+});
+
+async function junkaiHandleExternal(req) {
+  if (req.action === 'ping') {
+    const m = chrome.runtime.getManifest();
+    return { ok: true, version: m.version, name: 'とりこみ君' };
+  }
+  if (req.action === 'listSheets') {
+    // 送信先の一覧。webhookUrl は返さない
+    const { spreadsheets } = await chrome.storage.sync.get({ spreadsheets: [] });
+    return {
+      ok: true,
+      sheets: (spreadsheets || []).map((x) => ({ id: x.id, name: x.name, sheetName: x.sheetName }))
+    };
+  }
+  if (req.action === 'inspect' || req.action === 'send') {
+    if (!Number.isInteger(req.tabId)) return { ok: false, error: 'tabId が不正です' };
+    // 中継先は jp.mercari.com のタブだけ（メルカリのホスト権限があるので tab.url が読める）
+    let tab;
+    try { tab = await chrome.tabs.get(req.tabId); } catch (e) { return { ok: false, error: 'タブが見つかりません' }; }
+    if (!tab || typeof tab.url !== 'string' || !/^https:\/\/jp\.mercari\.com\//.test(tab.url)) {
+      return { ok: false, error: '対象のタブがメルカリの商品ページではありません' };
+    }
+    let msg;
+    if (req.action === 'inspect') {
+      msg = { action: 'junkaiInspect', conditions: (req.conditions && typeof req.conditions === 'object') ? req.conditions : {} };
+    } else {
+      if (typeof req.sheetId !== 'string' || !req.sheetId) return { ok: false, error: 'sheetId が不正です' };
+      msg = { action: 'junkaiSend', sheetId: req.sheetId };
+    }
+    try {
+      const res = await chrome.tabs.sendMessage(req.tabId, msg);
+      return { ok: true, result: res === undefined ? null : res };
+    } catch (e) {
+      // ページ側が未準備（content.js が動いていない等）
+      return { ok: false, error: String((e && e.message) || e) };
+    }
+  }
+  return { ok: false, error: '不明な action' };
+}
+
+// 起動時の挨拶: 巡回君に、とりこみ君のIDとバージョンを知らせる（巡回君がいなければ失敗するが無視する）
+function junkaiSayHello() {
+  try {
+    const p = chrome.runtime.sendMessage(JUNKAI_EXTENSION_ID, { action: 'torikomiHello', version: chrome.runtime.getManifest().version });
+    if (p && typeof p.catch === 'function') p.catch(() => {});
+  } catch (e) { /* 巡回君が無い場合は無視 */ }
+}
+junkaiSayHello(); // service worker 起動時
+chrome.runtime.onStartup.addListener(junkaiSayHello);
+chrome.runtime.onInstalled.addListener(junkaiSayHello);
