@@ -812,6 +812,14 @@ const JUNKAI_EXTENSION_ID = 'ofgmdcmhdkhgefgckkhechplalogkaan';
 // 巡回君の中継を許すタブのURL（junkai-site.js の RELAY_URL_RE と同じ。background からは content script のファイルを読めないので写し）
 const JUNKAI_RELAY_URL_RE = /^https:\/\/(?:jp\.mercari\.com|paypayfleamarket\.yahoo\.co\.jp|auctions\.yahoo\.co\.jp|page\.auctions\.yahoo\.co\.jp|item\.fril\.jp|netmall\.hardoff\.co\.jp|item\.rakuten\.co\.jp|store\.shopping\.yahoo\.co\.jp)\//;
 
+// checkViewed で受け付けるIDの形。みちゃった君（michatta/content.js の extractItemId）が作るキーの形だけ:
+// 接頭辞なし（メルカリ個人・ラクマ）／shop_・paypay_・yahoo_（英数字）／ebay_・hardoff_（数字）／amazon_（ASIN）／
+// rakuten_（商品ページのパス）／yshopping_（ストア_商品）。「..」は不可、1件300文字まで
+const JUNKAI_VIEWED_ID_RE = /^(?:[A-Za-z0-9]+|(?:shop|paypay|yahoo)_[A-Za-z0-9]+|(?:ebay|hardoff)_[0-9]+|amazon_[A-Z0-9]{10}|rakuten_[A-Za-z0-9_.\/-]+|yshopping_[A-Za-z0-9_.-]+)$/;
+function junkaiIsValidViewedId(x) {
+  return typeof x === 'string' && x.length <= 300 && !x.includes('..') && JUNKAI_VIEWED_ID_RE.test(x);
+}
+
 chrome.runtime.onMessageExternal.addListener((request, sender, sendResponse) => {
   if (!sender || sender.id !== JUNKAI_EXTENSION_ID) {
     sendResponse({ ok: false, error: 'not allowed' });
@@ -872,8 +880,8 @@ async function junkaiHandleExternal(req) {
   if (req.action === 'checkViewed') {
     // みちゃった君の閲覧記録（IndexedDB の viewedItems と、旧キー mercari_viewed_items）に、記録のあるIDだけを返す。記録は書き換えない。
     // enableMichatta が false でも、記録（DB）が既にあれば読む。DB が無いときは新しく作らず、空を返す
-    if (!Array.isArray(req.ids) || req.ids.length > 500 || !req.ids.every((x) => typeof x === 'string' && /^[A-Za-z0-9]+$/.test(x))) {
-      return { ok: false, error: 'ids が不正です（英数字の文字列の配列、最大500件）' };
+    if (!Array.isArray(req.ids) || req.ids.length > 500 || !req.ids.every(junkaiIsValidViewedId)) {
+      return { ok: false, error: 'ids が不正です（みちゃった君のIDの形の文字列の配列、最大500件）' };
     }
     if (typeof getViewedItemsBatch !== 'function') return { ok: false, error: 'みちゃった君の記録の読み取りが使えません' };
     try {
