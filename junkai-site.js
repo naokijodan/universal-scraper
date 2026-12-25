@@ -52,6 +52,8 @@
   //   paypayfurima: 「購入手続きへ」のボタン（Yahoo!フリマに入札の形式は無い）
   //   yahuoku: __NEXT_DATA__ の item の auctionId がページのIDと同じで、
   //     即決価格（bidorbuy > 0）と「今すぐ落札」のボタンが両方ある → fixed（細目: 即決のみ＝入札ボタンなし／入札あり・即決あり）
+  //     ストアの定額商品（2026-12-25 実測 f1257416569。画面に「即決」の文字が無く、ボタンは「購入手続きへ」だけ）:
+  //       即決価格があり、今の価格と同じで、入札のボタンが無く、出品中（status が open） → fixed（細目: 定額）。落札した後の「購入手続きへ」は出品中でないので通らない
   //     即決価格もボタンも無く「入札する」だけ → auction。それ以外の組み合わせ → unknown
   //   rakuma: 「購入に進む」  hardoff: 「カートに入れる」  rakuten: 「かごに追加」  yahooshopping: 「カートに入れる」
   function fmtInfo(site, doc, pathname) {
@@ -75,6 +77,7 @@
       const buyBtn = has('今すぐ落札');
       const bidBtn = has('入札する');
       if (buyNow && buyBtn) return { fmt: 'fixed', detail: bidBtn ? '入札あり・即決あり（今すぐ落札で購入）' : '即決のみ' };
+      if (buyNow && !bidBtn && has('購入手続きへ') && it.price === it.bidorbuy && it.status === 'open') return { fmt: 'fixed', detail: '定額（購入手続きへ）' };
       if (!buyNow && !buyBtn && bidBtn) return { fmt: 'auction', detail: '入札のみ（即決価格なし）' };
       return { fmt: 'unknown', detail: '' };
     }
