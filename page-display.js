@@ -233,8 +233,8 @@
     // spa-watcher.js(MAIN) の us-url-change / popstate は DOM イベントとして両 world に届く
     window.addEventListener('us-url-change', onNav);
     window.addEventListener('popstate', onNav);
-    // メルカリ: page-data-bridge.js のデータ書き込み/更新を検知
-    new MutationObserver(schedule).observe(document.documentElement, { attributes: true, attributeFilter: ['data-us-page-item'] });
+    // メルカリ・PayPayフリマ: page-data-bridge(-paypay).js のデータ書き込み/更新を検知
+    new MutationObserver(schedule).observe(document.documentElement, { attributes: true, attributeFilter: ['data-us-page-item', 'data-us-paypay-item'] });
     // React 等の再描画で挿入行が消えた場合の再挿入（body 全体を監視、debounce + 回数上限で保護）
     const attach = () => {
       if (!document.body) { setTimeout(attach, 200); return; }

@@ -139,6 +139,28 @@ a.mercari-viewed-marked {
   left: -8px;
 }
 
+/* PayPayフリマの商品ページのおすすめ（写真が102px）: ボタンとバッジが重ならない大きさにする */
+.mercari-open-btn.mercari-open-btn--compact {
+  top: 2px;
+  right: 2px;
+  padding: 5px 6px;
+  font-size: 10px;
+}
+
+.mercari-open-btn.mercari-open-btn--compact::after {
+  top: -4px;
+  right: -4px;
+  bottom: -4px;
+  left: -4px;
+}
+
+.mercari-viewed-badge.mercari-viewed-badge--compact {
+  top: 2px;
+  left: 2px;
+  padding: 2px 4px;
+  font-size: 9px;
+}
+
 /* 詳細パネル */
 .mercari-detail-panel {
   background: white;

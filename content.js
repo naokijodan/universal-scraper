@@ -136,6 +136,62 @@ const _fmtSlashJST = (d) => {
   return `${j.getUTCFullYear()}/${pad2(j.getUTCMonth() + 1)}/${pad2(j.getUTCDate())} ${pad2(j.getUTCHours())}:${pad2(j.getUTCMinutes())}:${pad2(j.getUTCSeconds())}`;
 };
 
+// >>> paypay-pure（tests/paypay_spa.test.js がこの範囲を取り出して試験する）
+// PayPayフリマの商品ページのパス（/item/<ID>）だけから商品IDを返す。/item/<ID>/question などは商品ページではないので ''
+const _paypayItemId = (pathname) => {
+  const m = String(pathname || '').match(/^\/item\/([a-zA-Z][0-9a-zA-Z]+)\/?$/);
+  return m ? m[1] : '';
+};
+// ページの表示がその商品に切り替わったか。見出しがあり、ld+json の offers.url と表の商品IDの
+// 少なくとも一方が一致し、別の商品を指す値が1つも無いこと（画面内の移動中は前の商品の表示が残るため）
+const _paypayReady = (id, urlId, h1Text, ldUrl, rowId) => {
+  if (!id || urlId !== id || !String(h1Text || '').trim()) return false;
+  const ld = String(ldUrl || '').split(/[?#]/)[0].replace(/\/$/, '');
+  if (ld && !ld.endsWith('/item/' + id)) return false;
+  const row = String(rowId || '').trim();
+  if (row && row !== id) return false;
+  return !!(ld || row);
+};
+// 1つずつ実行する仕組み。実行中に呼ばれた分は実行せず onBusy() で知らせる。isStale() が true のとき（待っていた相手が消えた）は通す
+const _makeSendOnce = (isStale, onBusy) => {
+  let busy = false;
+  return async (fn) => {
+    const stale = !!(isStale && isStale()); // 実行中でなくても毎回確かめる（古い待ち状態を最初の1回で解除するため）
+    if (busy && !stale) { if (onBusy) onBusy(); return; }
+    busy = true;
+    try { return await fn(); } finally { busy = false; }
+  };
+};
+// <<< paypay-pure
+
+// PayPayフリマ: いまのDOMが id の商品になっているか
+const _paypayPageReady = (id) => {
+  let ldUrl = '';
+  for (const tag of document.querySelectorAll('script[type="application/ld+json"]')) {
+    try {
+      const product = [].concat(JSON.parse(tag.textContent)).find(o => o && [].concat(o['@type']).includes('Product'));
+      if (product) { ldUrl = [].concat(product.offers)[0]?.url || ''; break; }
+    } catch (e) { /* 読めない ld+json は使わない */ }
+  }
+  const row = Array.from(document.querySelectorAll('table.ItemTable__Component tr'))
+    .find(tr => !tr.hasAttribute('data-us-injected') && tr.querySelector('th')?.textContent.trim() === '商品ID');
+  const td = row?.querySelector('td');
+  const rowId = (td?.querySelector('span, p') || td)?.textContent || '';
+  return _paypayReady(id, _paypayItemId(location.pathname), document.querySelector('h1')?.textContent, ldUrl, rowId);
+};
+
+// 共通ヘルパー: page-data-bridge-paypay.js（MAIN world）が React のデータから書いた値。URLの商品IDと一致する場合だけ返す
+const _getPayPayBridgeItem = () => {
+  try {
+    const raw = document.documentElement.dataset.usPaypayItem;
+    const o = raw ? JSON.parse(raw) : null;
+    const id = _paypayItemId(location.pathname);
+    return (o && id && o.id === id) ? o : null;
+  } catch (e) {
+    return null;
+  }
+};
+
 // 共通ヘルパー: PayPayフリマの __NEXT_DATA__ から出品日時・更新日時を取得。
 // item.id が URL の商品ID（/item/z… n… g… など先頭が英字1文字）と一致した場合のみ返す（SPA遷移後の古いデータ対策）。取れなければ null
 // v1.6.24: 2026-11 から z 以外（n・g 等）で始まる商品番号が出てきたため、先頭の英字を限定しない。PayPayフリマのホスト以外では動かない
@@ -145,12 +201,18 @@ const _getPayPayPageDates = () => {
     if (_ppDatesCache && _ppDatesCache.href === location.href) return _ppDatesCache.val;
     if (location.hostname !== 'paypayfleamarket.yahoo.co.jp') return null; // PayPayフリマ以外（メルカリ等）では動かない
     if (!/\/item\/[a-zA-Z][0-9a-zA-Z]+/.test(location.pathname)) return null; // 商品ページ以外はスキップ
-    const nextEl = document.getElementById('__NEXT_DATA__');
-    const nextItem = nextEl ? JSON.parse(nextEl.textContent)?.props?.initialState?.itemsState?.items?.item : null;
+    let nextItem = null;
+    try {
+      const nextEl = document.getElementById('__NEXT_DATA__');
+      nextItem = nextEl ? JSON.parse(nextEl.textContent)?.props?.initialState?.itemsState?.items?.item : null;
+    } catch (e) { /* 読めなければ下の React 側のデータを使う */ }
     const urlIdM = location.pathname.match(/\/item\/([a-zA-Z][0-9a-zA-Z]+)/);
-    if (!nextItem || !urlIdM || nextItem.id !== urlIdM[1]) return null;
-    const cd = nextItem.createDate ? new Date(nextItem.createDate) : null;
-    const ud = nextItem.updateDate ? new Date(nextItem.updateDate) : null;
+    // __NEXT_DATA__ は画面内の移動では更新されないので、IDが違うときは React 側のデータ（ID一致のみ）を使う
+    const item = (nextItem && urlIdM && nextItem.id === urlIdM[1] && (nextItem.createDate || nextItem.updateDate))
+      ? nextItem : _getPayPayBridgeItem();
+    if (!item) return null;
+    const cd = item.createDate ? new Date(item.createDate) : null;
+    const ud = item.updateDate ? new Date(item.updateDate) : null;
     const created = (cd && !isNaN(cd)) ? cd : null;
     const updated = (ud && !isNaN(ud)) ? ud : null;
     if (!created && !updated) return null;
@@ -308,6 +370,9 @@ function isNoiseText(text) {
   const hostname = window.location.hostname;
   const pathname = window.location.pathname;
 
+  // PayPayフリマは画面内の移動（ページの再読み込みなし）で商品ページに入るので、検索ページなどでも終了せず待つ
+  const _ppHost = hostname === 'paypayfleamarket.yahoo.co.jp';
+
   // ==========================================
   // 検索ページ判定（商品ページ判定より先に実行）
   // ==========================================
@@ -318,7 +383,34 @@ function isNoiseText(text) {
       if (typeof initExternalLinksForSearch === 'function') {
         initExternalLinksForSearch(searchSite);
       }
-      return; // 商品ページ抽出は不要
+      if (!_ppHost) return; // 商品ページ抽出は不要
+    }
+  }
+
+  // PayPayフリマ: 商品ページのURLになるまで待つ（待っている間は何も表示しない）
+  let _ppNavigated = false; // 一度でも画面内で移動したか（移動後は前の商品の表示が残りうる）
+  const _ppWaitItemUrl = () => new Promise((resolve) => {
+    let timer = null;
+    const check = () => {
+      if (!_paypayItemId(location.pathname)) return;
+      window.removeEventListener('us-url-change', check);
+      window.removeEventListener('popstate', check);
+      clearInterval(timer);
+      resolve();
+    };
+    window.addEventListener('us-url-change', check);
+    window.addEventListener('popstate', check);
+    timer = setInterval(check, 1000); // 通知を取りこぼしたときの保険
+    check();
+  });
+  if (_ppHost) {
+    const startPath = location.pathname;
+    const markNavigated = () => { if (location.pathname !== startPath) _ppNavigated = true; };
+    window.addEventListener('us-url-change', markNavigated);
+    window.addEventListener('popstate', markNavigated);
+    if (!_paypayItemId(startPath)) {
+      await _ppWaitItemUrl();
+      _ppNavigated = true;
     }
   }
 
@@ -490,6 +582,19 @@ function isNoiseText(text) {
   };
 
   const colors = siteColors[currentSite];
+  const _isPayPaySite = currentSite === 'paypayfurima';
+
+  // PayPayフリマ: キーワード等のハイライトは React の文字ノードを span に置き換える。
+  // そのまま画面内の移動が起きると新しい商品の文字が前のまま残るので、元のノードを覚えておいて戻す
+  const _ppHighlights = [];
+  const _ppRestoreHighlights = () => {
+    for (let i = _ppHighlights.length - 1; i >= 0; i--) {
+      const [span, node] = _ppHighlights[i];
+      if (span.parentNode) span.replaceWith(node);
+    }
+    _ppHighlights.length = 0;
+    try { document.querySelectorAll('[data-scraper-highlighted]').forEach(e => e.removeAttribute('data-scraper-highlighted')); } catch (e) {}
+  };
 
   // ==========================================
   // 巡回君（別の拡張機能）との受け渡し（junkaiInspect / junkaiSend）
@@ -747,6 +852,7 @@ function isNoiseText(text) {
           const span = document.createElement('span');
           span.innerHTML = newHTML;
           textNode.parentNode.replaceChild(span, textNode);
+          if (_isPayPaySite) _ppHighlights.push([span, textNode]);
         }
       });
     };
@@ -1406,6 +1512,7 @@ function isNoiseText(text) {
           const span = document.createElement('span');
           span.innerHTML = newHTML;
           textNode.parentNode.replaceChild(span, textNode);
+          if (_isPayPaySite) _ppHighlights.push([span, textNode]);
         }
       });
 
@@ -1626,6 +1733,43 @@ function isNoiseText(text) {
   Object.assign(loadingIndicator.style, loadingStyles);
   document.body.appendChild(loadingIndicator);
 
+  // PayPayフリマ: 待っている間に商品ページ以外へ移ったら読み込み表示を隠す
+  const _ppSleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+  const _ppToggleLoading = () => { loadingIndicator.style.display = _paypayItemId(location.pathname) ? '' : 'none'; };
+  if (_isPayPaySite) {
+    window.addEventListener('us-url-change', _ppToggleLoading);
+    window.addEventListener('popstate', _ppToggleLoading);
+    _ppToggleLoading();
+  }
+  // PayPayフリマ: 表示がいまのURLの商品に切り替わるまで待つ。別の商品や検索に移ったら追いかける
+  async function _ppWaitReady() {
+    for (;;) {
+      if (!_paypayItemId(location.pathname)) {
+        loadingIndicator.style.display = 'none';
+        await _ppWaitItemUrl();
+        loadingIndicator.style.display = '';
+      }
+      const id = _paypayItemId(location.pathname);
+      const t0 = Date.now();
+      let ready = false;
+      let fallback = false; // 直接読み込みで、切り替わりを確認できないまま進んだ
+      while (_paypayItemId(location.pathname) === id) {
+        // 移動していない直接読み込みは古い表示がありえないので、10秒で確認できなくても従来どおり進む
+        if (_paypayPageReady(id)) { ready = true; break; }
+        if (!_ppNavigated && Date.now() - t0 >= 10000) { ready = fallback = true; break; }
+        if (Date.now() - t0 >= 30000) loadingIndicator.style.display = 'none';
+        await _ppSleep(250);
+      }
+      if (!ready) continue;
+      // 出品日時のデータ（page-data-bridge-paypay.js）を最大3秒だけ待つ
+      const t1 = Date.now();
+      while (_paypayItemId(location.pathname) === id && !_getPayPayPageDates() && Date.now() - t1 < 3000) await _ppSleep(250);
+      // 日付を待つ間に画面が書き換わり始めていないか、抽出の直前にもう一度確かめる
+      if (_paypayItemId(location.pathname) === id && (_paypayPageReady(id) || (fallback && !_ppNavigated))) return;
+      await _ppSleep(250);
+    }
+  }
+
   // ページ読み込み待機
   if (currentSite === 'mercari' || currentSite === 'mercari_shop') {
     // メルカリ: MutationObserverで主要DOM要素が揃った瞬間に抽出開始
@@ -1735,6 +1879,12 @@ function isNoiseText(text) {
     }
   }
 
+  if (_isPayPaySite) {
+    await _ppWaitReady(); // ここから抽出までは await を挟まない
+    window.removeEventListener('us-url-change', _ppToggleLoading);
+    window.removeEventListener('popstate', _ppToggleLoading);
+  }
+
   // 商品情報を抽出
   let extractedData = null;
   try {
@@ -1802,6 +1952,7 @@ function isNoiseText(text) {
   // ページ要素をハイライト表示（少し遅延させてDOM構築完了を待つ）
   let detectedKeywords = null;
   setTimeout(() => {
+    if (_isPayPaySite && extractedData.url !== _paypayItemId(location.pathname)) return; // 移動後は前の商品の印を付けない
     try {
       _log('🎨 ハイライト実行開始（遅延後）');
       detectedKeywords = highlightPageElements();
@@ -1826,6 +1977,7 @@ function isNoiseText(text) {
 
       // ページ要素ハイライトも少し遅延
       setTimeout(() => {
+        if (_isPayPaySite && extractedData.url !== _paypayItemId(location.pathname)) return;
         try {
           _log('🚨 アラートハイライト実行開始（遅延後）');
           highlightAlertElements(extractedData);
@@ -1839,16 +1991,23 @@ function isNoiseText(text) {
   }
 
   // ==========================================
-  // メルカリ: SPA遷移（別商品への移動）対応
+  // メルカリ・PayPayフリマ: SPA遷移（別商品への移動）対応
   // 商品データは初回読み込み時に1回だけ抽出されるため、ページ内遷移後に前の商品のデータを
   // 送信・コピーしないよう、(1) 各ボタン操作前の照合（_mercariGuardData）と
   // (2) URL変化時の再抽出（_refreshMercariData）を行う。
   // ==========================================
   const _isMercariSite = (currentSite === 'mercari' || currentSite === 'mercari_shop');
+  const _isSpaGuardSite = _isMercariSite || _isPayPaySite; // 前の商品のデータを送らないための照合をするサイト
   const _mercariUrlItemId = () => {
+    if (_isPayPaySite) return _paypayItemId(location.pathname);
     const m = location.pathname.match(/\/item\/([a-zA-Z0-9]+)/) || location.pathname.match(/\/shops\/product\/([a-zA-Z0-9]+)/);
     return m ? m[1] : '';
   };
+  // PayPayフリマ: URLが前の商品のまま画面が読み込み中（見出しが空）の間は、前の商品を送らない。
+  // ただし直接読み込みで最初から見出しが無かった商品は、移動していない限りそのまま使える
+  const _ppNoH1Id = (_isPayPaySite && !document.querySelector('h1')?.textContent.trim()) ? extractedData.url : '';
+  const _ppShown = () => !_isPayPaySite || !!document.querySelector('h1')?.textContent.trim() ||
+    (!_ppNavigated && !!_ppNoH1Id && _ppNoH1Id === _mercariUrlItemId());
   const _mercariNorm = (s) => (s || '').replace(/\s+/g, ' ').trim();
   const _mercariDomTitle = () => _mercariNorm(
     document.querySelector('h1[class*="heading"]')?.textContent ||
@@ -1879,6 +2038,7 @@ function isNoiseText(text) {
   function _clearMercariItemUi() {
     _closeMercariItemModals(); // 前の商品のデータを持つ AI結果モーダル・内容確認モーダルを閉じる
     try {
+      if (_isPayPaySite) _ppRestoreHighlights();
       document.getElementById('unified-scraper-alerts')?.remove();
       document.querySelectorAll('mark[style*="padding: 2px 4px"]').forEach(mk => {
         const sp = mk.parentElement;
@@ -1904,6 +2064,7 @@ function isNoiseText(text) {
       setTimeout(() => {
         try {
           if (extractedData !== data) return;
+          if (_isPayPaySite && !_mercariDataMatchesPage(data)) return;
           highlightAlertElements(data);
           const kw = highlightPageElements();
           if (kw) {
@@ -1950,7 +2111,7 @@ function isNoiseText(text) {
   let _mercariRefreshId = '';
   function _refreshMercariData() {
     const targetId = _mercariUrlItemId();
-    if (!_isMercariSite || !targetId) return Promise.resolve(false);
+    if (!_isSpaGuardSite || !targetId) return Promise.resolve(false);
     if (_mercariRefreshInflight && _mercariRefreshId === targetId) return _mercariRefreshInflight;
     _mercariRefreshId = targetId;
     const p = (async () => {
@@ -1960,18 +2121,23 @@ function isNoiseText(text) {
         let ready = false;
         while (Date.now() - t0 < 10000) {
           if (_mercariUrlItemId() !== targetId) return false; // さらに別商品へ移動（そちらの遷移処理に任せる）
-          if (_mercariPageReady(targetId, prevTitle)) { ready = true; break; }
+          if (_isPayPaySite ? _paypayPageReady(targetId) : _mercariPageReady(targetId, prevTitle)) { ready = true; break; }
           await new Promise(r => setTimeout(r, 250));
         }
         if (!ready) {
           console.warn('[メルカリ再抽出] ページが新しい商品に切り替わったことを確認できませんでした:', targetId);
           return false;
         }
-        const fresh = await extractMercariProductData();
+        if (_isPayPaySite) { // 出品日時のデータを最大3秒だけ待つ
+          const t1 = Date.now();
+          while (_mercariUrlItemId() === targetId && !_getPayPayPageDates() && Date.now() - t1 < 3000) await _ppSleep(250);
+          if (_mercariUrlItemId() !== targetId || !_paypayPageReady(targetId)) return false;
+        }
+        const fresh = _isPayPaySite ? extractPayPayProductData() : await extractMercariProductData();
         // 抽出中(await後)にURLが変わっていたら破棄（対象IDは開始時に確定したもの）
         if (_mercariUrlItemId() !== targetId) return false;
         if (!fresh || fresh.error || fresh.url !== targetId || !fresh.name) return false;
-        fresh.platform = location.pathname.includes('/shops/product/') ? 'mercari_shop' : 'mercari';
+        if (!_isPayPaySite) fresh.platform = location.pathname.includes('/shops/product/') ? 'mercari_shop' : 'mercari';
         const prevRerun = extractedData && extractedData._aiRerun;
         if (_mercariUrlItemId() !== targetId) return false; // 差し替え直前の最終確認
         extractedData = fresh;
@@ -2179,14 +2345,22 @@ function isNoiseText(text) {
   // 安全網: 保持中のデータが現在ページの商品と一致するか確認。不一致なら再抽出し（最大10秒、更新中の通知を出す）、
   // それでも一致しなければ中止して通知する。true=続行してよい
   async function _mercariGuardData() {
-    if (!_isMercariSite) return true;
+    if (!_isSpaGuardSite) return true;
     const cur = _mercariUrlItemId();
-    if (cur && extractedData && !extractedData.error && extractedData.url === cur) return true;
+    if (cur && extractedData && !extractedData.error && extractedData.url === cur && _ppShown()) return true;
     if (cur) showNotification('商品データを更新中…', '現在のページの商品情報を読み込み直しています。しばらくお待ちください。', 'info', colors);
     const ok = cur ? await _refreshMercariData() : false;
-    if (ok && extractedData && extractedData.url === _mercariUrlItemId()) return true;
+    if (ok && extractedData && extractedData.url === _mercariUrlItemId() && _ppShown()) return true;
     showNotification('エラー', _MERCARI_MISMATCH_MSG, 'error', colors);
     return false;
+  }
+
+  // PayPayフリマ: 照合の待ち（数秒かかることがある）の間に同じボタンを押し直した分は無視する（AI翻訳の二重実行・小窓の二重表示の防止）
+  const _ppGuardWaiting = new Set();
+  async function _guardOnce(kind) {
+    if (_ppGuardWaiting.has(kind)) return false;
+    _ppGuardWaiting.add(kind);
+    try { return await _mercariGuardData(); } finally { _ppGuardWaiting.delete(kind); }
   }
 
   // 送信・コピー系の途中（await の後）で、手元のデータがまだ現在ページの商品か確認。違えば通知して false
@@ -2198,7 +2372,7 @@ function isNoiseText(text) {
 
   // AI結果モーダル用: モーダルを開いた時点のデータ(snap)と翻訳結果(ai)が現在ページの商品のものか確認
   function _mercariAiSnapOk(snap, ai) {
-    if (!_isMercariSite) return true;
+    if (!_isSpaGuardSite) return true;
     if (!snap || snap.ai !== ai) return false;
     return _mercariDataMatchesPage(snap);
   }
@@ -2206,7 +2380,7 @@ function isNoiseText(text) {
   // 内容確認モーダル用: モーダルを開いた時点の商品ID(origId)が今も現在ページの商品か確認し、編集データのURL(商品ID)をそれで固定する
   // （画面上の #preview-url の値は使わない）
   function _mercariModalCheck(origId, edited) {
-    if (!_isMercariSite) return true;
+    if (!_isSpaGuardSite) return true;
     if (origId && origId === _mercariUrlItemId()) {
       if (edited) edited.url = origId;
       return true;
@@ -2230,18 +2404,33 @@ function isNoiseText(text) {
 
   // 同期版（コピー・送信の最終段での二重チェック用）: data.url が現在ページの商品IDと一致するか
   function _mercariDataMatchesPage(data) {
-    if (!_isMercariSite) return true;
-    return !!(data && data.url && data.url === _mercariUrlItemId());
+    if (!_isSpaGuardSite) return true;
+    return !!(data && data.url && data.url === _mercariUrlItemId() && _ppShown());
   }
 
   // 初回抽出で未取得の項目があれば、タブ再表示時に一度だけ補完する
   _armMercariVisibilityRefill();
 
+  // PayPayフリマ: 商品ページ以外ではボタンとアラートを隠し、商品ページに戻ったら出す
+  function _ppSyncVisibility() {
+    const onItem = !!_mercariUrlItemId();
+    const box = document.getElementById('unified-scraper-button-container');
+    if (box) box.style.display = onItem ? 'flex' : 'none';
+    const alerts = document.getElementById('unified-scraper-alerts');
+    if (alerts) alerts.style.display = onItem ? '' : 'none';
+  }
+
   // URLが別の商品に変わったら再抽出（同じ商品IDのままのURL変化は無視）
-  if (_isMercariSite) {
+  if (_isSpaGuardSite) {
     let _navTimer = null;
-    let _lastItemId = _mercariUrlItemId();
+    // PayPayフリマは抽出した商品のIDを基準にする（抽出からここまでの間に移動していたら下ですぐ再抽出する）
+    let _lastItemId = _isPayPaySite ? extractedData.url : _mercariUrlItemId();
     const onMercariNav = () => {
+      if (_isPayPaySite) {
+        _ppSyncVisibility();
+        // 画面が書き換わる前に、ハイライトで置き換えた文字ノードをすぐ元に戻す
+        if (_mercariUrlItemId() !== _lastItemId) { _lastItemId = null; _ppRestoreHighlights(); }
+      }
       clearTimeout(_navTimer);
       _navTimer = setTimeout(() => {
         const id = _mercariUrlItemId();
@@ -2253,6 +2442,7 @@ function isNoiseText(text) {
     };
     window.addEventListener('us-url-change', onMercariNav);
     window.addEventListener('popstate', onMercariNav);
+    if (_isPayPaySite && _mercariUrlItemId() !== _lastItemId) onMercariNav();
   }
 
   // 保存された位置を取得
@@ -2511,7 +2701,7 @@ function isNoiseText(text) {
     // AI 翻訳実行関数（強制再翻訳にも使う）
     const runAiTranslation = async (force = false) => {
       if (aiButton.disabled) return;
-      if (!(await _mercariGuardData())) return; // メルカリ: 現在のページの商品データか確認
+      if (!(await (_isPayPaySite ? _guardOnce('ai') : _mercariGuardData()))) return; // メルカリ: 現在のページの商品データか確認
       const aiOrig = extractedData; // 翻訳中にページ遷移しても別商品へ結果を付けない
       // 送料が別払いで金額不明の商品: 送料を入力してもらい、価格に足した新データで翻訳・送信する（元データは変更しない）
       const aiTarget = await _prepareShippingForSend(aiOrig);
@@ -2879,7 +3069,7 @@ function isNoiseText(text) {
 
   multiExportBtn.addEventListener('click', async (e) => {
     e.stopPropagation();
-    if (!(await _mercariGuardData())) return; // メルカリ: 現在のページの商品データか確認
+    if (!(await (_isPayPaySite ? _guardOnce('multi') : _mercariGuardData()))) return; // メルカリ: 現在のページの商品データか確認
     const data = extractedData; // スナップショット
 
     // メルカリ: 出品日時が未取得なら再スキャンして補完（多タブ背景ロード対策）
@@ -3042,8 +3232,18 @@ function isNoiseText(text) {
   // 外側クリックでポップアップを閉じる
   document.addEventListener('click', () => { closeMultiExportPopup_(); });
 
+  // PayPayフリマ: 商品データの照合で数秒待つことがあるので、待ちの間に押し直しても2回送らないよう、
+  // 送信系（直接送信・選択送信の1件／複数）は共通で1つずつにする。他のサイトは今までどおり
+  const _ppSendOnce = _makeSendOnce(() => {
+    if (!_shippingPopupOpen || document.getElementById('unified-scraper-shipping-modal')) return false;
+    _shippingPopupOpen = false; // 小窓が外から消えていた: 待ち状態を解除し、次からは通常どおり1つずつにする
+    return true;
+  }, () => showNotification('前の送信を処理中です', '今の操作は受け付けていません。前の送信の結果が表示されてから、必要ならもう一度押してください。', 'info', colors));
+  const _sendOnce = (fn) => _isPayPaySite ? _ppSendOnce(fn) : fn();
+
   // 単一シート送信（exportToSpreadsheet が内部で成否通知を出す）
-  async function exportToSingleTarget_(target) {
+  function exportToSingleTarget_(target) { return _sendOnce(() => _exportToSingleTargetNow(target)); }
+  async function _exportToSingleTargetNow(target) {
     if (!(await _mercariGuardData())) return;
     const data0 = extractedData; // スナップショット
     const data = await _prepareShippingForSend(data0); // 送料が別払いで金額不明なら入力ポップアップ（やめる=null）
@@ -3053,7 +3253,8 @@ function isNoiseText(text) {
   }
 
   // 複数シート一括送信（各シートの成否通知は exportToSpreadsheet 側が出す）
-  async function exportToMultipleTargets_(targets) {
+  function exportToMultipleTargets_(targets) { return _sendOnce(() => _exportToMultipleTargetsNow(targets)); }
+  async function _exportToMultipleTargetsNow(targets) {
     if (!(await _mercariGuardData())) return;
     const data0 = extractedData; // スナップショット（ループ中に差し替わっても同じ商品だけを送る）
     // 送料が別払いで金額不明なら入力ポップアップ（ループ前に1回だけ。やめる=何も送らない）
@@ -3068,8 +3269,11 @@ function isNoiseText(text) {
   }
 
   // エクスポートボタンクリック（直接エクスポート）
-  exportButton.addEventListener('click', async (e) => {
+  exportButton.addEventListener('click', (e) => {
     e.preventDefault();
+    _sendOnce(_directExport);
+  });
+  async function _directExport() {
     if (!(await _mercariGuardData())) return; // メルカリ: 現在のページの商品データか確認
     const data = extractedData; // スナップショット
 
@@ -3141,7 +3345,7 @@ function isNoiseText(text) {
       exportButton.style.cursor = 'pointer';
       exportButton.style.backgroundColor = '#2196F3';
     }
-  });
+  }
 
   // インライン配置（楽天用）
   if (currentSite === 'rakuten' && settings.buttonPosition === 'inline') {
@@ -3181,6 +3385,7 @@ function isNoiseText(text) {
   }
 
   _log('🎉 ボタン配置完了！');
+  if (_isPayPaySite) _ppSyncVisibility();
 
   // v1.6.6: 直接送信の受け口（GAS）ウォームアップ。コールドスタート（45〜60秒）対策。
   // 全サイト共通でデータ抽出・ボタン作成完了時に一度だけキックする（background-direct.js 側で 10 分デデュープ）。
@@ -6369,6 +6574,8 @@ function isNoiseText(text) {
           targetButton = (typeof previewButton !== 'undefined') ? previewButton : null;
         }
 
+        if (_isPayPaySite && !_mercariUrlItemId()) targetButton = null; // 商品ページ以外では何もしない
+
         if (targetButton && !targetButton.disabled) {
           if (request.which === 'preview' && typeof targetButton._triggerShortcutAction === 'function') {
             Promise.resolve(targetButton._triggerShortcutAction()).catch((e) => console.error("[triggerButton] preview failed:", e?.message || e));
@@ -6543,6 +6750,12 @@ function isNoiseText(text) {
 
         // 最後に使ったシートIDを保存（ローカルストレージ）
         await chrome.storage.local.set({ lastUsedSheetId: selectedSheetId });
+      }
+
+      // PayPayフリマ: 上の await の間に画面内で移動していたら送らない（G列のページURLが別の商品になるため）
+      if (_isPayPaySite && !_mercariDataMatchesPage(data)) {
+        _notify('エラー', _MERCARI_MISMATCH_MSG, 'error', colors);
+        return { sent: false, reason: '商品データが現在のページと一致しません' };
       }
 
       // データを配列形式に変換（サイト別に対応）
@@ -7934,7 +8147,7 @@ function isNoiseText(text) {
       const url = window.location.href;
 
       // 商品ID（URLから取得）
-      const itemId = location.pathname.split("/").pop();
+      const itemId = location.pathname.split("/").filter(Boolean).pop() || ''; // 末尾の / があっても空にしない
 
       // ld+jsonから基本データを取得
       // PayPayフリマは ld+json を複数出力する（BreadcrumbList が先・Product が後 等）。
@@ -8180,7 +8393,15 @@ function isNoiseText(text) {
         }
 
         // 方法1: フリマアシストから取得
-        const assistResult = _parseAssistRatings();
+        // フリマアシストの表示は商品IDを照合できず前の商品のままのことがあるので、画面内の移動後はID一致の評価があれば使わない
+        const hasIdRating = _ppNavigated && (() => {
+          if (_getPayPayBridgeItem()?.rating) return true;
+          try {
+            const it = JSON.parse(document.getElementById('__NEXT_DATA__').textContent)?.props?.initialState?.itemsState?.items?.item;
+            return it?.id === _paypayItemId(location.pathname) && it.seller?.rating?.total != null && it.seller.rating.goodRatio != null;
+          } catch (e) { return false; }
+        })();
+        const assistResult = hasIdRating ? null : _parseAssistRatings();
         if (assistResult) {
           ({ good, bad, normal } = assistResult);
           _log('[PayPay getSellerRating] #furima-assist-seller-ratings経由:', {good, bad, normal});
@@ -8194,8 +8415,9 @@ function isNoiseText(text) {
             const nextEl = document.getElementById('__NEXT_DATA__');
             const nextItem = nextEl ? JSON.parse(nextEl.textContent)?.props?.initialState?.itemsState?.items?.item : null;
             const urlIdM = location.pathname.match(/\/item\/([0-9a-zA-Z]+)/);
-            const pr = nextItem?.seller?.rating;
-            if (nextItem && urlIdM && nextItem.id === urlIdM[1] && pr && pr.total != null && pr.goodRatio != null) {
+            let pr = (nextItem && urlIdM && nextItem.id === urlIdM[1]) ? nextItem.seller?.rating : null;
+            if (!pr || pr.total == null || pr.goodRatio == null) pr = _getPayPayBridgeItem()?.rating; // 画面内の移動後（ID一致のみ）
+            if (pr && pr.total != null && pr.goodRatio != null) {
               const total = Number(pr.total), ratio = Number(pr.goodRatio);
               if (Number.isFinite(total) && Number.isFinite(ratio) && total >= 0 && ratio >= 0 && ratio <= 100) {
                 const res = {

@@ -147,12 +147,35 @@
       }
       // 既に閲覧済みかチェックしてバッジを表示
       const viewedItems = await getViewedItems();
-      if (viewedItems[itemId]) {
+      // PayPayフリマ: 確認中に画面内で別の商品へ移っていたら、前の商品のバッジを出さない
+      const stillHere = getCurrentSite() !== 'paypay' || extractItemId(window.location.href) === itemId;
+      if (viewedItems[itemId] && stillHere) {
         showBadgeOnProductPage(viewedItems[itemId]);
       }
       // 閲覧記録を保存
       saveViewedItem(itemId);
     }
+  }
+
+  // PayPayフリマ: 画面内の移動（ページの再読み込みなし）で開いた商品を閲覧済みに記録する。
+  // 同じタブで記録済みの商品は、戻る・進むで開き直しても記録もバッジ表示もしない
+  const paypayRecordedIds = new Set();
+  async function recordPayPayNavigation() {
+    if (isCheckTab || !isPayPayItemPage()) return;
+    const itemId = extractItemId(window.location.href);
+    if (!itemId || paypayRecordedIds.has(itemId)) return;
+    paypayRecordedIds.add(itemId);
+    const viewedItems = await whenStorageReady(() => window.MichattaStorage.getViewedItemsBatch([itemId]));
+    // 確認中に別の商品へ移っていたら、バッジは出さない（記録はする）
+    if (viewedItems[itemId] && extractItemId(window.location.href) === itemId) {
+      showBadgeOnProductPage(viewedItems[itemId]);
+    }
+    if (!(await saveViewedItem(itemId))) {
+      paypayRecordedIds.delete(itemId); // 保存に失敗したら次に開いたときにやり直す
+      return;
+    }
+    // 保存が終わる前に一覧へ戻っていた場合に備えて、印を付け直す
+    if (extractItemId(window.location.href) !== itemId) markViewedItemsInList();
   }
 
   // 商品ページでフローティングバッジを表示
@@ -220,6 +243,40 @@
     return false;
   }
 
+  // PayPayフリマの商品ページ（/item/<ID>）か
+  function isPayPayItemPage() {
+    return /^\/item\/[a-zA-Z][0-9a-zA-Z]+\/?$/.test(window.location.pathname);
+  }
+
+  // href がちょうど /item/<ID> で写真を含むリンク（/question などは除く）
+  function isPayPayThumbLink(link) {
+    return /^\/item\/[a-zA-Z][0-9a-zA-Z]+$/.test(link.getAttribute('href') || '') && !!link.querySelector('img');
+  }
+
+  // PayPayフリマは画面内の移動でリンクの要素が使い回されることがあるので、合わなくなった印とボタンを外す
+  function cleanupPayPayStale() {
+    if (getCurrentSite() !== 'paypay') return;
+    const onItem = isPayPayItemPage();
+    const currentItemId = extractItemId(window.location.href);
+    document.querySelectorAll('.mercari-viewed-marked').forEach((el) => {
+      const id = el.tagName === 'A' ? extractItemId(el.href) : null;
+      const compact = !!el.querySelector('.mercari-viewed-badge--compact');
+      if (id && id === el.getAttribute('data-mercari-viewed-id') && id !== currentItemId &&
+          compact === onItem && (!onItem || isPayPayThumbLink(el))) return;
+      el.querySelectorAll('.mercari-viewed-badge').forEach((b) => b.remove());
+      el.classList.remove('mercari-viewed-marked');
+      el.removeAttribute('data-mercari-viewed-id');
+    });
+    document.querySelectorAll('.mercari-open-btn').forEach((btn) => {
+      const link = btn.parentElement;
+      const ok = link && link.tagName === 'A' &&
+        btn.classList.contains('mercari-open-btn--compact') === onItem &&
+        (onItem ? isPayPayThumbLink(link) && extractItemId(link.href) !== currentItemId
+                : window.location.pathname.includes('/search/') && !!extractItemId(link.href));
+      if (!ok) btn.remove();
+    });
+  }
+
   let markInProgress = false;
   async function markViewedItemsInList() {
     if (markInProgress) return;
@@ -235,6 +292,8 @@
       if (getCurrentSite() === 'yshopping' && window.location.hostname.startsWith('store.')) {
         return;
       }
+
+      cleanupPayPayStale();
 
       // 現在のページの商品IDを取得（商品ページの場合、自分自身にはバッジを付けない）
       const currentItemId = extractItemId(window.location.href);
@@ -275,16 +334,16 @@
         return;
       }
 
-      // PayPayフリマ検索ページ判定
-      const isPayPaySearch = window.location.hostname.includes('paypayfleamarket.yahoo.co.jp') &&
-                             window.location.pathname.includes('/search/');
+      // PayPayフリマはどのページでもリンク自体をカードにする（親要素を使うと一覧全体に枠が付くことがある）
+      const isPayPay = getCurrentSite() === 'paypay';
+      const isPayPayItem = isPayPay && isPayPayItemPage();
       // 1カードに複数リンク（画像 + タイトル等）が存在し重複マークが起きるサイト
       // → リンク自体をカードとして扱い、最初の1リンクだけマーク
       const isYShopping = getCurrentSite() === 'yshopping';
       const isRakuma = getCurrentSite() === 'rakuma';
       const isRakuten = getCurrentSite() === 'rakuten';
       const isAmazon = getCurrentSite() === 'amazon';
-      const useLinkAsCard = isPayPaySearch || isYShopping || isRakuma || isRakuten || isAmazon;
+      const useLinkAsCard = isPayPay || isYShopping || isRakuma || isRakuten || isAmazon;
       const needsLinkDedup = isYShopping || isRakuma || isRakuten || isAmazon;
 
       // 閲覧済みの商品にバッジを追加
@@ -301,6 +360,8 @@
         }
 
         for (const link of linksToProcess) {
+          // PayPayフリマの商品ページは、写真付きの商品リンク（おすすめ等）だけに印を付ける
+          if (isPayPayItem && !isPayPayThumbLink(link)) continue;
           let card;
           if (useLinkAsCard) {
             card = link;
@@ -328,6 +389,7 @@
 
             const badge = document.createElement('div');
             badge.className = 'mercari-viewed-badge';
+            if (isPayPayItem) badge.classList.add('mercari-viewed-badge--compact');
             badge.textContent = '閲覧済み';
 
             const viewedDate = new Date(viewedItems[itemId]);
@@ -976,6 +1038,9 @@
     if (site !== 'mercari' && site !== 'hardoff' && site !== 'yshopping' && site !== 'paypay' && site !== 'yahoo' && site !== 'rakuma' && site !== 'rakuten' && site !== 'amazon') return;
     if (isExcludedPage()) return;
 
+    cleanupPayPayStale();
+    const isPayPayItem = site === 'paypay' && isPayPayItemPage();
+
     // 現在のページの商品ID（商品ページの場合、自分自身にはボタンを付けない）
     const currentItemId = extractItemId(window.location.href);
 
@@ -997,8 +1062,8 @@
         'a[href*="store.shopping.yahoo.co.jp/"]'
       );
     } else if (site === 'paypay') {
-      // PayPayフリマは検索ページのみ表示（商品ページは関連商品で誤誘導の可能性があるため）
-      if (!window.location.pathname.includes('/search/')) return;
+      // PayPayフリマは検索ページと商品ページ（おすすめ等の写真リンクだけ）に表示
+      if (!window.location.pathname.includes('/search/') && !isPayPayItem) return;
       // 相対パス（/item/xxx）と絶対URLの両方に対応
       productLinks = document.querySelectorAll(
         'a[href^="/item/"], a[href*="paypayfleamarket.yahoo.co.jp/item/"]'
@@ -1044,6 +1109,7 @@
       const itemId = extractItemId(link.href);
       // 現在のページの商品は除外
       if (!itemId || itemId === currentItemId) return;
+      if (isPayPayItem && !isPayPayThumbLink(link)) return;
 
       // 1カードに複数リンク（画像 + タイトル等）があるサイトは同一itemIdにつき最初の1リンクだけ処理
       if (site === 'yshopping' || site === 'rakuma' || site === 'rakuten' || site === 'amazon') {
@@ -1111,6 +1177,10 @@
         // いいね！一覧は右上にハートがあるので、押し間違えないよう下にずらす
         if (isMercariFavoritesPage()) {
           openBtn.classList.add('mercari-open-btn--below-like');
+        }
+        // PayPayフリマの商品ページは写真が小さいので小さいボタンにする
+        if (isPayPayItem) {
+          openBtn.classList.add('mercari-open-btn--compact');
         }
         openBtn.textContent = '開く';
         // 親<a>要素のクリック・mousedownナビゲーションを阻止
@@ -1220,6 +1290,27 @@
 
     // DOM変更を監視
     observeDOM();
+
+    // PayPayフリマ: 画面内の移動でURLが後から変わる場合に備えて付け直す
+    if (getCurrentSite() === 'paypay') {
+      if (isPayPayItemPage()) paypayRecordedIds.add(extractItemId(window.location.href)); // 上の checkAndSaveCurrentPage が記録済み
+      let navTimer = null;
+      let lastPath = window.location.pathname;
+      const onNav = () => {
+        if (window.location.pathname === lastPath) return;
+        lastPath = window.location.pathname;
+        // 前の商品の「以前閲覧した商品です」は消す
+        document.querySelector('.mercari-viewed-page-badge')?.remove();
+        clearTimeout(navTimer);
+        navTimer = setTimeout(() => {
+          recordPayPayNavigation();
+          markViewedItemsInList();
+          addOpenButtons();
+        }, 600);
+      };
+      window.addEventListener('us-url-change', onNav);
+      window.addEventListener('popstate', onNav);
+    }
   }
 
   // DOMContentLoadedで初期化
